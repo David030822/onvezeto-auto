@@ -1,0 +1,205 @@
+# Önvezető autó — plan
+
+Draft of 2026-12-07, for discussion. Nothing here is built yet. Numbers marked *measured* come
+from a run; everything else is an estimate or a target.
+
+## 1. Goal
+
+A browser simulator in which a car drives itself around a procedurally generated city with
+traffic lights, other cars and pedestrians. The driving is done by neural networks that we write
+by hand (no ML library, no pretrained model) and train in the browser while the page loads. The
+car starts driving as soon as training ends. Later a person can take the wheel and the same
+system keeps them from crashing.
+
+## 2. Starting point: the drone prototype
+
+"Felderítő drón" is about 1,400 lines. What it gives us:
+
+| Piece | Where | Reuse |
+|---|---|---|
+| Seeded random numbers, Perlin noise, fBm | `noise.js` | as is: districts, building heights, parks |
+| RGB-D camera: colour + depth render, read-back, back-projection | `detector.js` | as is, several instances on the car |
+| Hand-written CNN with backpropagation, SGD + momentum | `detector.js` | generalised into a small layer library |
+| Self-labelled training views, hard-negative mining | `main.js` | same method, new classes |
+| Sliding-window detection, non-maximum suppression, depth-based localisation | `detector.js` | same method |
+| Landmark map, precision/recall scoring | `detector.js` | becomes tracking of moving objects and a driving score |
+| Fractal trees | `world.js` | street trees and parks |
+| esbuild bundle, Playwright headless test | `build.mjs`, `test.mjs` | same toolchain |
+
+New work: road network and lane graph, vehicle physics, traffic simulation, a network that
+outputs driving commands (regression instead of classification), an expert driver to learn
+from, a safety layer, manual control.
+
+## 3. Architecture
+
+Reference point: production camera-based driving stacks, Tesla's FSD being the best known.
+Until 2024 that system was a perception network producing a top-down view, followed by planning
+code; since v12 it is a single network from camera frames to controls. We follow the older,
+modular shape with a learned planner, because small networks can learn it in minutes and every
+stage can be shown on screen and measured. A pixels-to-steering network is a later experiment.
+(Survey: Nebot and Berrio Perez, "The Era of End-to-End Autonomy", arXiv:2603.16050, 2026.)
+
+### While driving
+
+1. **Cameras.** A wide forward RGB-D camera (colour + depth, about 256 × 160) and a narrow
+   forward camera for traffic lights, at roughly 8–10 frames per second. Side and rear cameras
+   come with manual mode.
+2. **Perception network** (CNN, ours). Classifies image windows as background, car, pedestrian,
+   light red, light yellow or light green. Depth gives each detection a position; a simple
+   tracker turns repeated detections into moving objects with a velocity.
+3. **Top-down grid.** The depth points are projected onto an ego-centred grid of about
+   32 × 32 cells of 1 m: road paint colour, height (kerbs, walls, vehicles) and the tracked
+   objects. This is the drone's map painting, centred on the car.
+4. **Driving network** (ours). Input: the grid plus speed, the next turn from navigation
+   (left / straight / right), light state and the gap to the vehicle ahead. Output: steering
+   angle and target speed.
+5. **Safety layer.** Sweeps the path the car is about to take through the grid and the tracked
+   objects, computes time to collision, and caps the speed or brakes hard. Geometry, not learned.
+6. **Car.** Kinematic bicycle model; a PID controller turns target speed into throttle and brake.
+
+Inference runs in a Web Worker so the 3D view stays smooth.
+
+### While the page loads (learning)
+
+1. Generate the city from the seed.
+2. Render a few hundred random views; the simulator labels the windows itself. Train the
+   perception network (two rounds, the second on hard negatives), as in the drone.
+3. An **expert driver** that can read the lane graph, the light states and the positions of all
+   agents drives in fast-forward. It is pushed off its line at random so that recovering is part
+   of the data. Record (grid, speed, turn, light, gap) → (steering, target speed).
+4. Train the driving network on those pairs. Then let the network drive while the expert only
+   labels what it would have done, and train again (DAgger).
+5. Store the weights (IndexedDB). Later visits start instantly; a button retrains.
+
+`npm run pretrain` will run the same code headless and write a weights file that can be bundled,
+for demos where a few minutes of loading are not acceptable.
+
+### What may use ground truth
+
+| Allowed | Not allowed |
+|---|---|
+| The simulator, other cars and pedestrians | Perception |
+| The expert driver (it only produces training labels) | The driving network at run time |
+| Training labels for both networks | The safety layer |
+| Scoring and tests | |
+
+Navigation is allowed to know the street map, like a sat-nav: it only supplies the next turn.
+Lane position, lights and other road users must come from the cameras.
+
+## 4. Budgets
+
+### Measured baseline
+
+*Measured* on 2026-12-07 on David's Mac (arm64, Node 22 inside the Claude desktop VM, one
+thread, random inputs), running the drone's `TinyCNN` unchanged:
+
+- forward: 5,000 patches per second (0.2 ms each), so the 163 windows of one frame take 33 ms
+- training: about 4,500 samples per second (forward + backward + update)
+
+A real browser tab on the same machine should be in the same range; M0 measures it properly.
+
+### What that buys (estimates)
+
+| Item | Size | Cost |
+|---|---|---|
+| Perception network, about twice the drone's | ~300 windows per frame | ~100 ms per frame in a worker, 8–10 Hz |
+| Perception training | ~20,000 patches × 12 epochs | 1–2 min on one thread, under a minute on 4 workers |
+| Driving network | 32 × 32 grid input, ~0.4 ms per step | negligible while driving |
+| Driving training | ~6,000 frames × 15 epochs | about half a minute on one thread |
+| Data collection | ~600 labelled views, ~4,000 expert frames | GPU-bound, not measured yet; guess 30–60 s |
+| **First load in total** | | **roughly 1–3 minutes**, later loads instant |
+
+### World (targets)
+
+- City of about 700 × 700 m (the island was 360 × 360), 6–7 blocks a side, about 40
+  intersections of which 15–20 have lights
+- About 200 buildings, 30 moving cars, 60 parked cars, 50 pedestrians, street trees and lamps
+- Everything instanced and low-poly; target under 300 draw calls and 60 fps on a laptop GPU
+- Speed limit 40 km/h. Stopping from that speed at a comfortable 3 m/s² takes about 21 m, so
+  lights and obstacles must be recognised at 25–30 m
+
+## 5. Milestones
+
+Each one ends with a number from a headless test run, as in the drone project.
+
+**M0 — Skeleton.** Repo, build, dev server, `npm test`. Layer library (`conv`, `pool`, `dense`,
+`relu`, softmax cross-entropy and Huber loss, SGD + momentum) checked against numerical
+gradients. Noise, RGB-D camera and CNN carried over. Browser benchmark page.
+*Exit:* gradient checks pass; the library reproduces `TinyCNN` outputs from the same weights;
+benchmark numbers recorded here.
+
+**M1 — City.** Street grid with varying block sizes and one or two avenues, sidewalks with kerbs,
+lane markings, stop lines, zebra crossings, buildings with heights from noise, parks with
+fractal trees. Lane graph (centre-lines and connections through intersections). Minimap, free
+camera.
+*Exit:* five seeds generate without overlaps; every lane can reach every other lane (automated);
+frame rate measured.
+
+**M2 — Car and expert.** An original low-poly electric SUV (own design, no real make or badges),
+bicycle-model physics, chase and cockpit cameras, route planner on the lane graph, expert driver
+(pure pursuit on the lane centre-line with a speed profile for curves).
+*Exit:* ten simulated minutes in an empty city with lateral error under 0.6 m throughout.
+
+**M3 — Traffic.** Lights with fixed cycles and an all-red phase; other cars using the expert logic
+plus car-following (Intelligent Driver Model) and a keep-the-junction-clear rule; parked cars;
+pedestrians with a jointed skeleton and a forward-kinematics walk cycle, crossing on green;
+collision detection and an event log.
+*Exit:* thirty simulated minutes with 30 cars and 50 pedestrians: no gridlock, and the expert
+drives with 0 collisions and 0 red-light violations.
+
+**M4 — Perception.** Camera rig, self-labelled dataset, six-class detector in a worker, tracker,
+top-down grid, HUD boxes and a "what the AI sees" panel.
+*Exit:* per-class precision and recall table on a fixed seed. Targets: cars and pedestrians within
+30 m recalled at least 85% of the time, light state right in at least 95% of frames within 30 m.
+
+**M5 — Learned driving and safety layer.** Expert demonstrations with perturbations, driving
+network, DAgger round, safety layer, training screen, weight cache, `npm run pretrain`.
+*Exit:* three seeds × twenty simulated minutes. Reported with the safety layer on and off:
+collisions, red-light violations, distance between safety interventions, lateral error against
+the expert. Target with the layer on: 0 collisions, 0 red lights.
+**This is the first stable version (v0.1).**
+
+**M6 — Manual driving with the guardian.** Keyboard and gamepad control. The driving network runs
+in shadow mode next to the human; the safety layer brakes for obstacles and red lights and
+nudges the steering at lane departure. Intervention log on the HUD.
+*Exit:* scripted bad-driver tests (full throttle at a red light with cross traffic, at a crossing
+pedestrian, at a stopped car), 50 runs each, 0 collisions.
+
+**M7 — Polish.** WebXR cockpit mode, day and night, more classes (cyclists, signs),
+documentation, a hosted demo.
+
+## 6. Risks
+
+| Risk | Plan |
+|---|---|
+| Training at load takes too long | Size the networks from the M0 benchmark; train in workers; cache weights; optional bundled weights |
+| Traffic lights too small to recognise: a 30 cm lamp at 30 m is 1.4 px in the drone's camera | Narrow forward camera (about 4.5 px at 20° field of view), signals near the stop line, 40 km/h limit |
+| Imitation learning drifts once the car leaves the expert's line | Perturbed demonstrations and DAgger; top-down input instead of raw pixels; safety layer underneath |
+| Traffic simulation gridlocks | Keep-clear rule, protected turns only at first, stuck cars respawn |
+| Frame hitches from sensor read-back and inference | Asynchronous read-back, inference in a worker, sensors at 8–10 Hz |
+| Scope | M5 is the first version worth showing; M6 and M7 only after it is stable |
+
+## 7. Not in scope
+
+Photorealism, tyre-level physics, hundreds of agents, depth estimated from pixels (the simulated
+depth camera stands in for it, as in the drone), networks anywhere near production size.
+
+Experiments for later: a pixels-to-steering network, learned depth, WebGPU training, a
+pedestrian that replays `Gesture1.txt`, a traffic officer whose gestures are recognised with DTW.
+
+## 8. Course links
+
+- vv2: the car simulator as a type of VR; Perlin noise (districts, building heights); fractal
+  trees; the photorealistic-graphics list (shadows, mip-mapping, alpha-blended glass, textures)
+- vv3: simulator sickness and what the cockpit view does about it
+- vv5: Milgram continuum for the HUD overlays
+- Kinect decks: forward kinematics and quaternions for pedestrian skeletons, wheels and steering
+
+## 9. Open questions
+
+1. Is this the December course submission or a follow-on project? That decides where to cut.
+2. Repository name and visibility.
+3. Hungarian UI again?
+4. For the demo, must training run on every first load, or are bundled weights (produced by our
+   own training code) with a retrain button acceptable?
+5. Which machine and browser does the demo have to run on?

@@ -1,0 +1,51 @@
+# Önvezető autó
+
+A self-driving car in a procedurally generated city, running entirely in the browser. The car is
+driven by small neural networks that are written by hand and trained in the browser before the
+drive starts: no ML library, no pretrained model.
+
+**Status: planning.** There is no code yet. The plan, budgets and milestones are in
+[PLAN.md](PLAN.md).
+
+## The idea
+
+- A Three.js city generated from a seed: streets, intersections with traffic lights, buildings,
+  parked and moving cars, pedestrians.
+- The car sees through simulated cameras (colour + depth). While driving it has no access to the
+  simulator's list of objects.
+- A perception network finds cars, pedestrians and traffic-light states in the camera images.
+- A driving network steers and sets the speed from a top-down view built from the cameras. It
+  learns by imitating an expert driver that may look inside the simulator during training only.
+- A safety layer brakes when a collision is predicted. Later the same layer watches over a human
+  driver in manual mode.
+- While the page loads the networks train and the progress is shown; then the car starts driving
+  on its own.
+
+The project grows out of the "Felderítő drón" prototype (a drone mapping a procedural island
+with an in-browser trained CNN) and reuses its noise functions, RGB-D camera and network code.
+
+## Roadmap
+
+- [ ] M0 — project skeleton, code carried over from the drone prototype, test harness
+- [ ] M1 — city generator and lane graph
+- [ ] M2 — the car: model, vehicle physics, expert driver
+- [ ] M3 — traffic: lights, other cars, pedestrians
+- [ ] M4 — perception: cameras, detector, top-down grid
+- [ ] M5 — learned driving and the safety layer (first stable version)
+- [ ] M6 — manual driving with the guardian
+- [ ] M7 — headset mode, polish, documentation
+
+## Build
+
+Nothing to build yet. The toolchain will be the same as in the drone prototype:
+
+```
+npm install
+npm run build        # bundles src/ with three.js into dist/
+```
+
+## Two rules
+
+1. The simulator's ground truth (lane graph, object list, light states) is used for training
+   labels and for scoring only, never inside the perception, driving or safety path.
+2. Numbers quoted in this repository come from test runs, not impressions.
