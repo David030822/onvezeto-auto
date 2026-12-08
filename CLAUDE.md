@@ -1,0 +1,184 @@
+# Önvezető autó — instructions for Claude
+
+A self-driving car in a procedurally generated city, in the browser. The car is driven by small
+neural networks that are written by hand and trained in the browser while the page loads.
+Owner: David. The project grew out of his "Virtuális valóság" course prototype, a drone that maps
+an island with an in-browser trained CNN.
+
+Read `PLAN.md` before changing anything: architecture (§3), budgets (§4), milestones with exit
+criteria (§5), risks (§6), open questions (§9). This file covers how to work here and what
+already exists.
+
+## Where things stand
+
+*Update this section whenever a milestone closes.*
+
+- 2026-12-08: planning finished, **no code yet**. The repository holds `README.md`, `PLAN.md`,
+  this file and `reference/`.
+- **Next: M0** (epic #1), sub-issues #9–#14. Suggested order: #9 toolchain, #10 noise,
+  #13 test harness, #11 layer library, #12 RGB-D camera, #14 benchmark.
+- Epics: M0 #1, M1 #2, M2 #3, M3 #4, M4 #5, M5 #6, M6 #7, M7 #8.
+
+## Rules
+
+1. **Ground truth stays out of the AI path.** The simulator's internals (lane graph, object list,
+   light states) may be used by the simulator, the expert driver, training labels and scoring.
+   Never by perception, the driving network or the safety layer at run time. This is enforced by
+   module boundaries (see Layout) and a test. Navigation may know the street map, like a sat-nav,
+   but passes on only the next turn.
+2. **Measured numbers only.** When a change touches a network, the sensors or performance, report
+   numbers from a test run in the pull request and, where `PLAN.md` quotes one, update it there.
+3. **The networks are ours.** No ML library, no pretrained weights from elsewhere. Runtime
+   dependency: `three` only. Dev dependencies: `esbuild`, `playwright`.
+4. **The car is our own design**: an original low-poly electric SUV. Do not model it on or name
+   it after a real vehicle; no real badges or brand names in code, UI or docs.
+5. **Language.** UI text is Hungarian. Code, comments, commits, issues and docs are English.
+6. **Reproducible.** World generation, training and tests take a seed and use `mulberry32`.
+   No `Math.random()` outside throwaway UI effects.
+7. **Course links stay visible** in code comments and UI where they apply (`PLAN.md` §8): Perlin
+   noise, fractal trees, the car simulator as a VR type, forward kinematics and quaternions.
+8. **`reference/` is read-only.** Port from it; never edit it or import it from application code.
+9. Plain JavaScript ES modules, no TypeScript, no framework. Comments say why, as in the drone.
+10. When something in `PLAN.md` §9 (open questions) matters for a decision, ask David.
+
+## Reuse from the drone: port these, do not rewrite them
+
+The snapshot is in `reference/felderito-dron/` and is identical to the original, so the line
+numbers below are stable.
+
+| Drone code | Lines | Goes to | When | What to do |
+|---|---|---|---|---|
+| `noise.js`: `mulberry32`, `makePerlin`, `fbm` | all | `src/noise.js` | M0 #10 | Copy unchanged |
+| `detector.js`: `convRelu`, `maxPool`, `TinyCNN` | 179–349 | `src/nn/` | M0 #11 | Generalise into layers; keep layouts and the sparse backward pass |
+| `detector.js`: `depthMaterial`, `RGBDCamera` (`capture`, `pixelIndex`, `toWorld`) | 21–109 | `src/sensors/rgbd.js` | M0 #12 | Size, field of view and range become options |
+| `detector.js`: `RGBDCamera.visibleObjects` | 111–135 | `src/truth/` | M0 #12 | Move out of the camera; it reads ground truth |
+| `detector.js`: `WINDOWS`, `extractPatch` | 5–19, 138–158 | `src/perception/windows.js` | M4 | Parametrise by camera size |
+| `detector.js`: `labelWindow` | 159–177 | `src/truth/` | M4 | Training labels only |
+| `detector.js`: `detect` | 351–398 | `src/perception/detect.js` | M4 | Keep the suppression and the depth localisation; class list becomes a parameter |
+| `detector.js`: `LandmarkMap.add`, `confirmed` | 400–427 | `src/perception/tracker.js` | M4 | Same association and confirm-after-three-hits logic, plus velocity |
+| `detector.js`: `LandmarkMap.score` | 429–451 | `src/truth/score.js` | M4 | One-to-one matching for precision and recall |
+| `main.js`: hash options, `CONFIG`, renderer, `resize` | 12–56 | `src/main.js` | M0 #9 | Adapt |
+| `main.js`: `state`, `window.__app`, `progress`, `start`, `loop` | 144–153, 449–521 | `src/main.js` | M0 #9 | Keep the phase state machine; tests wait on `window.__app.phase` |
+| `main.js`: `randomTrainingPose`, `collectDataset`, `packDataset`, `trainNetwork` | 155–293 | `src/train/perception.js` | M4 | Same method, new classes |
+| `main.js`: `saveNetwork`, `loadNetwork` | 240–260 | `src/train/cache.js` | M5 | Versioned key, rounding, shape check; training is the fallback |
+| `main.js`: map painting in `aiStep` | 316–354 | `src/perception/grid.js` | M4 | Re-centre on the car |
+| `main.js`: `drawHud`, `drawAiView` | 358–394 | `src/ui/` | M4 | Adapt |
+| `main.js`: `marker`, `drawMinimap`, `updateStats` | 396–447 | `src/ui/` | M1 | Adapt |
+| `main.js`: key and pointer handling, `setAutopilot` | 84–112 | `src/ui/input.js` | M6 | Same pattern |
+| `world.js`: `paint` | 14–31 | `src/world/` | M1 | As is: per-triangle vertex colours, one shared Lambert material |
+| `world.js`: `makeTreeGeometry` | 33–68 | `src/world/` | M1 | As is, for parks and street trees |
+| `world.js`: `scatter`, instanced-mesh loop, light, fog | 164–219 | `src/world/` | M1 | Pattern and starting values |
+| `world.js`: object record `{cls, x, y, z, h, r, rot, ...}` | 166–188 | `src/sim/` | M3 | Keep the fields `visibleObjects` reads; add heading and velocity |
+| `index.html` | all | `src/index.html` | M0 #9 | Page shell, CSS variables, loading overlay |
+| `build.mjs`, `test.mjs` | all | `build.mjs`, `test/` | M0 #9, #13 | Add a dev server; add `playwright` as a dev dependency |
+
+Not reused: drone flight (`updateDrone`, `planRoute`, `poseToCamera`), the island (`heightAt`,
+terrain, water), `makeRockGeometry`, `makeHouseGeometry`.
+
+### Things the drone already solved (easy to break when porting)
+
+- **Read-back orientation.** WebGL rows start at the bottom. `depth` is flipped at capture
+  (row 0 = top); the colour buffer is not, and is addressed through `pixelIndex(x, y)`.
+- **Depth pass.** `scene.overrideMaterial` with a custom shader, fog and background off, white
+  clear colour so empty pixels decode as far. The shader has a `USE_INSTANCING` branch and
+  nothing else: skinned meshes would render in their bind pose. Build pedestrians from rigid
+  parts in a joint hierarchy, not `SkinnedMesh`.
+- **Colour space.** Render-target pixels are linear; the network is trained on linear values. The
+  `GAMMA` table is for display only.
+- **Fog** is part of the colour image the network sees. Keep it the same in training and driving.
+- **Instanced meshes** are created with `frustumCulled = false` in the drone. Keep that until
+  culling is checked to be correct for instances in the sensor cameras as well.
+- **Traffic-light lamps** need an unlit material, or their colour depends on the sun. Everything
+  else can share the one vertex-colour Lambert material, which keeps draw calls low.
+- **Validation split by view**, not by patch, so near-identical patches never sit on both sides.
+- **Class balance**: views are aimed at classes evenly, the commonest class is capped per view,
+  positives are added flipped, and a second round mines hard negatives.
+- **Speed of training** comes from the backward pass visiting only pool winners with positive
+  activation, and from buffers allocated once. Measure before and after restructuring it.
+- **`file://`.** The build must open by double-click. That rules out `fetch()` of local files and
+  `new Worker('file.js')`: create workers from a Blob URL and compile bundled weights into the
+  bundle. Storage can be unavailable; fall back to training, as the drone does.
+- **No allocation in the frame loop**: reuse vectors and typed arrays as the drone does.
+- **Testing the reference in Node.** `detector.js` imports `three` and builds a material at
+  module load. With `three` installed this imports fine in Node; if not, load a temporary copy
+  with the import line replaced by `const THREE = new Proxy({}, { get: () => class {} });`
+  (this is how the Node baseline in `PLAN.md` §4 was measured).
+
+## Layout (target)
+
+```
+src/
+  noise.js        seeded random numbers, Perlin noise, fBm
+  nn/             layer library; no three import
+  sensors/        RGB-D camera
+  world/          city generator, meshes, lane graph
+  sim/            vehicles, pedestrians, lights, expert driver
+  truth/          labelling and scoring helpers that read ground truth
+  perception/     windows, detector, tracker, top-down grid
+  driving/        driving network and its inputs
+  safety/         path sweep, time to collision
+  train/          dataset collection, training loops, weight cache
+  ui/             HUD, minimap, panels, input
+  main.js, index.html
+test/             Node unit tests, headless browser test
+reference/        drone snapshot, read-only
+```
+
+**Import rule:** `perception/`, `driving/` and `safety/` may import only from `nn/`, `sensors/`,
+`noise.js` and each other. Everything else they know arrives as arguments from `main.js`: camera
+frames, the car's own speed and pose, the next turn. `train/` is the one place where both sides
+meet. A test checks this (#13).
+
+## Commands
+
+Created in M0:
+
+```
+npm install
+npm run build          # dist/index.html + dist/app.js, opens by double-click
+npm run dev            # watch and serve
+npm test               # Node unit tests
+npm run test:browser   # headless Chromium; first run: npx playwright install chromium
+```
+
+Use the dependency versions from `reference/felderito-dron/package.json` to start with.
+
+## Budgets
+
+Baseline measured on David's Mac (Apple silicon, Node 22, one thread): the drone's `TinyCNN` does
+5,000 forward passes per second and trains at about 4,500 samples per second. Targets: first-load
+learning in 1–3 minutes, 60 fps in the main view, sensors and perception at 8–10 Hz, inference in
+a Web Worker. Details and the reasoning are in `PLAN.md` §4; #14 replaces the estimates with
+browser measurements.
+
+## Working with GitHub
+
+- Each milestone is an epic: an issue labelled `epic` (#1–#8). Work items are sub-issues of
+  their epic. Label `port` marks work that carries drone code over.
+- Create a milestone's sub-issues when it starts, from the "Planned sub-issues" list in the epic,
+  each with a "Done when" section. The M0 sub-issues show the format.
+- The REST calls work everywhere, including cloud sessions where `gh issue ...` may be blocked:
+
+  ```
+  gh api repos/David030822/onvezeto-auto/issues -f title="M1.1 ..." -F body=@body.md -f "labels[]=port"
+  gh api -X POST repos/David030822/onvezeto-auto/issues/<epic>/sub_issues -F sub_issue_id=<id from the response above>
+  ```
+
+- One branch and one pull request per sub-issue, with `Closes #n` in the description. David
+  closes an epic when its exit criteria are met with numbers.
+- The project board belongs to David's account. Issues reach it through the board's auto-add
+  workflow; do not try to edit the board from a session.
+
+## Done means
+
+- The issue's "Done when" list holds, with tests that show it
+- `npm test` and `npm run test:browser` pass
+- Numbers are in the pull request where rule 2 applies
+- "Where things stand" above is updated when a milestone closes
+
+## Context outside this repository
+
+On David's Mac the repository sits at `~/sapi/masod_ev/virtualis_valosag/onvezeto-auto`. The
+parent folder has its own `CLAUDE.md` for the course (topic map of the lecture decks, lab code)
+which still describes the drone in `../project/` as the current direction. For work in this
+repository, this file takes precedence.

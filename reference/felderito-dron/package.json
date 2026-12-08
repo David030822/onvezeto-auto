@@ -1,0 +1,14 @@
+{
+  "name": "felderito-dron",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser prototype: a drone maps a procedural island with an in-browser trained CNN",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "three": "^0.187.0"
+  }
+}
