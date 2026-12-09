@@ -1,7 +1,8 @@
 # Önvezető autó — instructions for Claude
 
 A self-driving car in a procedurally generated city, in the browser. The car is driven by small
-neural networks that are written by hand and trained in the browser while the page loads.
+neural networks that are written by hand and trained by our own code in the browser. The page
+ships with weights from that training; a button retrains live.
 Owner: David. The project grew out of his "Virtuális valóság" course prototype, a drone that maps
 an island with an in-browser trained CNN.
 
@@ -15,6 +16,8 @@ already exists.
 
 - 2026-12-08: planning finished, **no code yet**. The repository holds `README.md`, `PLAN.md`,
   this file and `reference/`.
+- 2026-12-09: `PLAN.md` §9 open questions decided (follow-on project, bundled weights by
+  default, demo on David's MacBook Pro in Chrome).
 - **Next: M0** (epic #1), sub-issues #9–#14. Suggested order: #9 toolchain, #10 noise,
   #13 test harness, #11 layer library, #12 RGB-D camera, #14 benchmark.
 - Epics: M0 #1, M1 #2, M2 #3, M3 #4, M4 #5, M5 #6, M6 #7, M7 #8.

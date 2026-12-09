@@ -7,9 +7,10 @@ from a run; everything else is an estimate or a target.
 
 A browser simulator in which a car drives itself around a procedurally generated city with
 traffic lights, other cars and pedestrians. The driving is done by neural networks that we write
-by hand (no ML library, no pretrained model) and train in the browser while the page loads. The
-car starts driving as soon as training ends. Later a person can take the wheel and the same
-system keeps them from crashing.
+by hand (no ML library, no pretrained model) and train with our own code in the browser. The
+page ships with weights from that same training code, so the car drives at once; one button (or
+`#train`) runs the whole training live while the page shows its progress. Later a person can
+take the wheel and the same system keeps them from crashing.
 
 ## 2. Starting point: the drone prototype
 
@@ -71,8 +72,11 @@ Inference runs in a Web Worker so the 3D view stays smooth.
    labels what it would have done, and train again (DAgger).
 5. Store the weights (IndexedDB). Later visits start instantly; a button retrains.
 
-`npm run pretrain` will run the same code headless and write a weights file that can be bundled,
-for demos where a few minutes of loading are not acceptable.
+This sequence runs when the user asks for it (a "Tanítás újra" button, or `#train` in the URL).
+By default the page starts from bundled weights (decided 2026-12-09, §9): `npm run pretrain`
+runs the same code headless and writes a weights file that is compiled into the bundle, so
+`file://` still works. The bundled weights come from our own training code, so no outside model
+is involved.
 
 ### What may use ground truth
 
@@ -172,7 +176,7 @@ documentation, a hosted demo.
 
 | Risk | Plan |
 |---|---|
-| Training at load takes too long | Size the networks from the M0 benchmark; train in workers; cache weights; optional bundled weights |
+| Training at load takes too long | Size the networks from the M0 benchmark; train in workers; cache weights; bundled weights are the default (§9) |
 | Traffic lights too small to recognise: a 30 cm lamp at 30 m is 1.4 px in the drone's camera | Narrow forward camera (about 4.5 px at 20° field of view), signals near the stop line, 40 km/h limit |
 | Imitation learning drifts once the car leaves the expert's line | Perturbed demonstrations and DAgger; top-down input instead of raw pixels; safety layer underneath |
 | Traffic simulation gridlocks | Keep-clear rule, protected turns only at first, stuck cars respawn |
@@ -197,9 +201,18 @@ pedestrian that replays `Gesture1.txt`, a traffic officer whose gestures are rec
 
 ## 9. Open questions
 
-1. Is this the December course submission or a follow-on project? That decides where to cut.
-2. Repository name and visibility.
-3. Hungarian UI again?
-4. For the demo, must training run on every first load, or are bundled weights (produced by our
-   own training code) with a retrain button acceptable?
-5. Which machine and browser does the demo have to run on?
+Decided with David on 2026-12-09:
+
+1. **Scope.** A follow-on project, not the December course submission. The plan stands as
+   written; M5 (v0.1) is the first version worth showing.
+2. **Repository.** `David030822/onvezeto-auto`, private. Whether it goes public for the hosted
+   demo is decided at M7.
+3. **Language.** Hungarian UI; code, comments and docs in English (CLAUDE.md rule 5).
+4. **Weights in the demo.** Bundled weights from `npm run pretrain` are the default. Live training
+   stays one click away ("Tanítás újra" button, `#train` hash option) and keeps the 1–3 minute
+   budget in §4.
+5. **Demo machine.** David's MacBook Pro (Apple silicon), the same machine as the §4 baseline.
+   Reference browser: desktop Chrome, which matches the Chromium the headless tests use; Safari
+   gets a smoke test. The #14 benchmark is recorded on this machine.
+
+Still open: none.
