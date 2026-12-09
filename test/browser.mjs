@@ -1,0 +1,90 @@
+// Headless browser test, ported from the drone (reference/felderito-dron/test.mjs): serve dist/,
+// open it in Chromium with a software GPU (SwiftShader, so it runs on machines and CI without
+// one), wait for window.__app.phase === 'run', fail on any console error, take a screenshot and
+// print window.__app. The page is also opened from file://, because the build must work by
+// double-click (CLAUDE.md, "file://").
+//
+//   npm run test:browser              build, then test over http and file://
+//
+// Playwright needs a Chromium build that matches its version; on a fresh clone run
+// `npx playwright install chromium` once. CHROMIUM_PATH points it at another binary instead.
+import { chromium } from 'playwright';
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { join, extname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const mode = process.argv[2] || 'run';
+const DIST = resolve('dist');
+const TIMEOUT = Number(process.env.TEST_TIMEOUT_MS) || 120000;
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png' };
+
+const server = http.createServer(async (req, res) => {
+  const path = decodeURIComponent(req.url.split('?')[0]);
+  const file = join(DIST, path === '/' ? 'index.html' : path);
+  if (!file.startsWith(DIST)) { res.writeHead(403); res.end(); return; }
+  try {
+    const body = await readFile(file);
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' });
+    res.end(body);
+  } catch { res.writeHead(404); res.end(); }
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}/`;
+
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM_PATH || undefined,
+  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+});
+
+const failures = [];
+function fail(msg) { failures.push(msg); console.log(`FAIL ${msg}`); }
+
+// Opens url, waits for the run phase, and returns the page with the errors it logged. Requests
+// that leave the machine (web fonts) are blocked: the page must not depend on them, and the test
+// must not depend on the network.
+async function open(url, label) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 760 }, deviceScaleFactor: 1 });
+  const errors = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text().slice(0, 300)); });
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
+  const t0 = Date.now();
+  await page.goto(url);
+  try {
+    await page.waitForFunction(() => window.__app && ['run', 'error'].includes(window.__app.phase), null, { timeout: TIMEOUT });
+  } catch {
+    fail(`${label}: no run phase after ${TIMEOUT / 1000} s`);
+  }
+  const app = await page.evaluate(() => JSON.parse(JSON.stringify(window.__app || null)));
+  console.log(`${label}: phase ${app && app.phase} after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  if (app && app.phase === 'error') fail(`${label}: page reported an error: ${app.error}`);
+  // Blocked font requests are expected; anything else on the console is a failure.
+  const real = errors.filter((e) => !/ERR_FAILED|net::/.test(e));
+  for (const e of real) fail(`${label}: console: ${e}`);
+  return { page, app };
+}
+
+try {
+  if (mode === 'run') {
+    const { page } = await open(base, 'http');
+    await page.waitForTimeout(2500);                     // let the frame counter fill
+    const app = await page.evaluate(() => JSON.parse(JSON.stringify(window.__app)));
+    console.log('window.__app', JSON.stringify(app));
+    if (!(app.fps > 0)) fail('http: no frames rendered (fps is 0)');
+    await page.screenshot({ path: 'shot-run.png' });
+    console.log('screenshot shot-run.png');
+    await page.close();
+
+    const { page: filePage } = await open(pathToFileURL(join(DIST, 'index.html')).href, 'file://');
+    await filePage.close();
+  } else {
+    fail(`unknown mode "${mode}" (use run)`);
+  }
+} finally {
+  await browser.close();
+  server.close();
+}
+
+if (failures.length) { console.log(`\n${failures.length} failure(s)`); process.exit(1); }
+console.log('\nbrowser test passed');
