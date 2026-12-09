@@ -70,14 +70,14 @@ async function open(url, label) {
 try {
   if (mode === 'run') {
     const { page } = await open(base, 'http');
-    // The frame counter updates once a second; software rendering on a small CI runner can be
-    // slow, so wait for it rather than for a fixed time.
-    try {
-      await page.waitForFunction(() => window.__app.fps > 0, null, { timeout: 30000 });
-    } catch { /* reported below */ }
+    // The frame counter updates once a second, and software rendering on a small CI runner has
+    // single frames of over two seconds, which read as 0 fps. So the check is that the counter
+    // reported frames at some point, not its value at one instant.
+    const rendered = await page.waitForFunction(() => window.__app.fps > 0, null, { timeout: 30000 })
+      .then(() => true, () => false);
     const app = await page.evaluate(() => JSON.parse(JSON.stringify(window.__app)));
     console.log('window.__app', JSON.stringify(app));
-    if (!(app.fps > 0)) fail('http: no frames rendered (fps is 0)');
+    if (!rendered) fail('http: no frames rendered within 30 s');
     await page.screenshot({ path: 'shot-run.png' });
     console.log('screenshot shot-run.png');
     await page.close();
