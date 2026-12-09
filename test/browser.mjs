@@ -1,10 +1,11 @@
 // Headless browser test, ported from the drone (reference/felderito-dron/test.mjs): serve dist/,
 // open it in Chromium with a software GPU (SwiftShader, so it runs on machines and CI without
-// one), wait for window.__app.phase === 'run', fail on any console error, take a screenshot and
+// one), wait for window.__app.phase === 'run' ('done' for #bench), fail on any console error, take a screenshot and
 // print window.__app. The page is also opened from file://, because the build must work by
 // double-click (CLAUDE.md, "file://").
 //
 //   npm run test:browser              build, then test over http and file://
+//   npm run test:browser -- bench     build, then run the #bench page and print its results
 //
 // Playwright needs a Chromium build that matches its version; on a fresh clone run
 // `npx playwright install chromium` once. CHROMIUM_PATH points it at another binary instead.
@@ -54,7 +55,7 @@ async function open(url, label) {
   const t0 = Date.now();
   await page.goto(url);
   try {
-    await page.waitForFunction(() => window.__app && ['run', 'error'].includes(window.__app.phase), null, { timeout: TIMEOUT });
+    await page.waitForFunction(() => window.__app && ['run', 'done', 'error'].includes(window.__app.phase), null, { timeout: TIMEOUT });
   } catch {
     fail(`${label}: no run phase after ${TIMEOUT / 1000} s`);
   }
@@ -93,8 +94,16 @@ try {
       const r = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...suites], { stdio: 'inherit' });
       if (r.status !== 0) fail(`browser suites failed (${suites.join(', ')})`);
     }
+  } else if (mode === 'bench') {
+    const { page, app } = await open(`${base}#bench`, 'bench');
+    if (app && app.phase === 'done') {
+      console.log(JSON.stringify(app.bench, null, 2));
+      await page.screenshot({ path: 'shot-bench.png' });
+      console.log('screenshot shot-bench.png');
+    } else fail(`bench: ended in phase ${app && app.phase}`);
+    await page.close();
   } else {
-    fail(`unknown mode "${mode}" (use run)`);
+    fail(`unknown mode "${mode}" (use run or bench)`);
   }
 } finally {
   await browser.close();
