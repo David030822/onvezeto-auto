@@ -1,6 +1,6 @@
 // Headless test of the RGB-D camera (M0 #12): captures the placeholder scene in Chromium with
 // SwiftShader and compares depth and back-projection against analytic ray casts on the box.
-//   node test/browser/rgbd.mjs
+//   node test/browser/rgbd.mjs   (npm run test:browser runs it too)
 // Needs Playwright with Chromium (a dev dependency from #13, or a global install).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,7 +19,7 @@ before(async () => {
     entryPoints: [fileURLToPath(new URL('./rgbd-page.js', import.meta.url))],
     bundle: true, format: 'iife', write: false, logLevel: 'silent',
   });
-  browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
   page = await browser.newPage();
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(e.message));
