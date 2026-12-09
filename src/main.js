@@ -3,6 +3,7 @@
 // shell and the start-up phase machine, ported from the drone (reference/felderito-dron/src/
 // main.js), with a placeholder scene until the city arrives in M1.
 import * as THREE from 'three';
+import { createPlaceholderWorld } from './world/placeholder.js';
 
 const $ = (id) => document.getElementById(id);
 const hash = location.hash || '';
@@ -25,31 +26,6 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(60, 1, 0.5, 600);
 
 let world = null;
-// Placeholder world: ground plane and one box, with the conventions the city will keep: Lambert
-// materials, a sky-coloured background and matching fog. The fog is part of what the cameras see,
-// so it belongs to the world, not to the renderer.
-function createPlaceholderWorld() {
-  const group = new THREE.Group();
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(200, 200),
-    new THREE.MeshLambertMaterial({ color: 0x6f7a72 }),
-  );
-  ground.rotation.x = -Math.PI / 2;
-  group.add(ground);
-  const box = new THREE.Mesh(
-    new THREE.BoxGeometry(4, 2, 2),
-    new THREE.MeshLambertMaterial({ color: 0xffc247 }),
-  );
-  box.position.y = 1;
-  group.add(box);
-  group.add(new THREE.HemisphereLight(0xdfeaf2, 0x4a4f45, 1.1));
-  const sun = new THREE.DirectionalLight(0xffffff, 1.6);
-  sun.position.set(40, 60, 25);
-  group.add(sun);
-  const background = new THREE.Color(0xc4dbe8);
-  return { group, background, fog: new THREE.Fog(background, 40, 160) };
-}
-
 function loadWorld(newSeed) {
   if (world) {
     scene.remove(world.group);
