@@ -1,0 +1,17 @@
+{
+  "name": "onvezeto-auto",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser simulator: a self-driving car in a procedural city, driven by small neural networks trained in the browser",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node build.mjs --dev"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

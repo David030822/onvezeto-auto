@@ -4,8 +4,8 @@ A self-driving car in a procedurally generated city, running entirely in the bro
 driven by small neural networks that are written by hand and trained in the browser before the
 drive starts: no ML library, no pretrained model.
 
-**Status: planning.** There is no code yet. The plan, budgets and milestones are in
-[PLAN.md](PLAN.md).
+**Status: M0, skeleton.** The page builds and shows a placeholder scene. The plan, budgets and
+milestones are in [PLAN.md](PLAN.md).
 
 ## The idea
 
@@ -37,12 +37,14 @@ with an in-browser trained CNN) and reuses its noise functions, RGB-D camera and
 
 ## Build
 
-Nothing to build yet. The toolchain will be the same as in the drone prototype:
-
 ```
 npm install
-npm run build        # bundles src/ with three.js into dist/
+npm run build        # bundles src/ with three.js into dist/; open dist/index.html by double-click
+npm run dev          # rebuild on save and serve on http://localhost:8000 (PORT=... to change)
 ```
+
+URL options after `#`: `w<number>` picks the world seed (`#w42`), `quick` will select short
+training runs for tests.
 
 ## Two rules
 
