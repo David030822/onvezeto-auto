@@ -69,7 +69,11 @@ async function open(url, label) {
 try {
   if (mode === 'run') {
     const { page } = await open(base, 'http');
-    await page.waitForTimeout(2500);                     // let the frame counter fill
+    // The frame counter updates once a second; software rendering on a small CI runner can be
+    // slow, so wait for it rather than for a fixed time.
+    try {
+      await page.waitForFunction(() => window.__app.fps > 0, null, { timeout: 30000 });
+    } catch { /* reported below */ }
     const app = await page.evaluate(() => JSON.parse(JSON.stringify(window.__app)));
     console.log('window.__app', JSON.stringify(app));
     if (!(app.fps > 0)) fail('http: no frames rendered (fps is 0)');
