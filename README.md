@@ -1,8 +1,8 @@
 # Önvezető autó
 
 A self-driving car in a procedurally generated city, running entirely in the browser. The car is
-driven by small neural networks that are written by hand and trained in the browser before the
-drive starts: no ML library, no pretrained model.
+driven by small neural networks that are written by hand and trained by our own code in the
+browser: no ML library, no pretrained model from elsewhere.
 
 **Status: M0, skeleton.** The page builds and shows a placeholder scene. The plan, budgets and
 milestones are in [PLAN.md](PLAN.md).
@@ -18,8 +18,9 @@ milestones are in [PLAN.md](PLAN.md).
   learns by imitating an expert driver that may look inside the simulator during training only.
 - A safety layer brakes when a collision is predicted. Later the same layer watches over a human
   driver in manual mode.
-- While the page loads the networks train and the progress is shown; then the car starts driving
-  on its own.
+- The networks are trained by our own code. The page ships with weights from that training and
+  starts driving at once; one button retrains everything live in the browser, with the progress
+  shown.
 
 The project grows out of the "Felderítő drón" prototype (a drone mapping a procedural island
 with an in-browser trained CNN) and reuses its noise functions, RGB-D camera and network code.
