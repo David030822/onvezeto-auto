@@ -14,6 +14,8 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join, extname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { readdirSync } from 'node:fs';
 
 const mode = process.argv[2] || 'run';
 const DIST = resolve('dist');
@@ -83,6 +85,15 @@ try {
 
     const { page: filePage } = await open(pathToFileURL(join(DIST, 'index.html')).href, 'file://');
     await filePage.close();
+
+    // Module-level browser tests (test/browser/*.mjs, e.g. the RGB-D camera) bring their own page
+    // and use node:test; run them in a child process so their output stays readable.
+    const suites = readdirSync('test/browser').filter((f) => f.endsWith('.mjs')).map((f) => join('test/browser', f));
+    if (suites.length) {
+      console.log(`\nnode --test ${suites.join(' ')}`);
+      const r = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...suites], { stdio: 'inherit' });
+      if (r.status !== 0) fail(`browser suites failed (${suites.join(', ')})`);
+    }
   } else if (mode === 'bench') {
     const { page, app } = await open(`${base}#bench`, 'bench');
     if (app && app.phase === 'done') {
