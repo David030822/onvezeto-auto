@@ -4,6 +4,7 @@
 // main.js), with a placeholder scene until the city arrives in M1.
 import * as THREE from 'three';
 import { createPlaceholderWorld } from './world/placeholder.js';
+import { runBench, showBench } from './bench/page.js';
 
 const $ = (id) => document.getElementById(id);
 const hash = location.hash || '';
@@ -97,7 +98,21 @@ async function start() {
   state.phase = 'run';
   requestAnimationFrame(loop);
 }
-start().catch((err) => {
+// #bench measures the layer library and the RGB-D camera instead of running the scene (issue #14).
+async function startBench() {
+  resize();
+  loadWorld(seed);
+  state.phase = 'bench';
+  state.bench = null;
+  const ui = { progress };
+  const bench = await runBench({ renderer, scene, world, state, ui, nextFrame });
+  showBench(bench, $('bench'));
+  $('bench').hidden = false;
+  $('loading').hidden = true;
+  state.phase = 'done';
+}
+
+(/bench/.test(hash) ? startBench() : start()).catch((err) => {
   console.error(err);
   state.phase = 'error';
   state.error = String(err && err.message ? err.message : err);
