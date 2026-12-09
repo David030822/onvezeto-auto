@@ -1,0 +1,129 @@
+// RGB-D camera: renders the scene twice into small off-screen targets, once in colour and once
+// with a shader that writes view depth, and reads both back to the CPU for the networks.
+// Ported from the drone (reference/felderito-dron/src/detector.js, depthMaterial and RGBDCamera).
+// Changes: size, field of view, near and far are options, so the car can carry several cameras;
+// visibleObjects() moved to src/truth/ because it reads the simulator's object list.
+//
+// Course link: the camera pose is a position plus a quaternion, the same representation the
+// lectures use for forward kinematics of the car body; toWorld() is the inverse of the
+// perspective projection.
+import * as THREE from 'three';
+
+/**
+ * Depth pass material. Writes the distance along the view axis, divided by `far`, spread over
+ * three 8-bit channels (8-bit targets read back everywhere; float targets do not).
+ * The vertex shader has a USE_INSTANCING branch and nothing else: skinned meshes would render in
+ * their bind pose, so moving figures are built from rigid parts instead.
+ */
+export function createDepthMaterial(far) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uFar: { value: far } },
+    vertexShader: `
+      varying float vDepth;
+      void main() {
+        vec4 p = vec4(position, 1.0);
+        #ifdef USE_INSTANCING
+          p = instanceMatrix * p;
+        #endif
+        vec4 mv = modelViewMatrix * p;
+        vDepth = -mv.z;                       // distance along the viewing direction
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      uniform float uFar;
+      varying float vDepth;
+      void main() {
+        float d = clamp(vDepth / uFar, 0.0, 0.99999);
+        vec3 e = fract(d * vec3(1.0, 255.0, 65025.0));   // spread over three 8-bit channels
+        e.xy -= e.yz / 255.0;
+        gl_FragColor = vec4(e, 1.0);
+      }`,
+  });
+}
+
+export const RGBD_DEFAULTS = Object.freeze({ width: 256, height: 160, fov: 60, near: 0.5, far: 400 });
+
+export class RGBDCamera {
+  /**
+   * @param {THREE.WebGLRenderer} renderer
+   * @param {THREE.Scene} scene
+   * @param {{width?: number, height?: number, fov?: number, near?: number, far?: number}} [options]
+   *   fov is the vertical field of view in degrees; far is also the depth range that is encoded.
+   */
+  constructor(renderer, scene, options = {}) {
+    const { width, height, fov, near, far } = { ...RGBD_DEFAULTS, ...options };
+    this.renderer = renderer;
+    this.scene = scene;
+    this.width = width;
+    this.height = height;
+    this.near = near;
+    this.far = far;
+    const opts = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter };
+    this.colorTarget = new THREE.WebGLRenderTarget(width, height, opts);
+    this.depthTarget = new THREE.WebGLRenderTarget(width, height, opts);
+    this.depthMaterial = createDepthMaterial(far);
+    // Colour is linear (render-target pixels are not gamma encoded) and stays bottom-up as WebGL
+    // returns it: address it through pixelIndex().
+    this.rgba = new Uint8Array(width * height * 4);
+    this.packed = new Uint8Array(width * height * 4);
+    this.depth = new Float32Array(width * height);   // metres along the view axis, row 0 = top
+    this.camera = new THREE.PerspectiveCamera(fov, width / height, near, far);
+    this.tanHalf = Math.tan(THREE.MathUtils.degToRad(fov / 2));
+    this._clear = new THREE.Color();                 // reused: no allocation per capture
+  }
+
+  /** Renders colour + depth from the given pose and reads both back to the CPU. */
+  capture(position, quaternion) {
+    const { renderer, scene, camera, width: W, height: H } = this;
+    camera.position.copy(position);
+    camera.quaternion.copy(quaternion);
+    camera.updateMatrixWorld(true);
+
+    renderer.setRenderTarget(this.colorTarget);
+    renderer.render(scene, camera);
+    renderer.readRenderTargetPixels(this.colorTarget, 0, 0, W, H, this.rgba);
+
+    // Depth pass: fog and background off, white clear colour so empty pixels decode as far.
+    const bg = scene.background, fog = scene.fog;
+    scene.background = null; scene.fog = null;
+    scene.overrideMaterial = this.depthMaterial;
+    renderer.getClearColor(this._clear);
+    const oldAlpha = renderer.getClearAlpha();
+    renderer.setClearColor(0xffffff, 1);
+    renderer.setRenderTarget(this.depthTarget);
+    renderer.clear();
+    renderer.render(scene, camera);
+    renderer.readRenderTargetPixels(this.depthTarget, 0, 0, W, H, this.packed);
+    scene.overrideMaterial = null;
+    scene.background = bg; scene.fog = fog;
+    renderer.setClearColor(this._clear, oldAlpha);
+    renderer.setRenderTarget(null);
+
+    // WebGL rows start at the bottom; flip so that row 0 is the top of the image.
+    const { packed, depth, far } = this;
+    for (let y = 0; y < H; y++) {
+      const src = (H - 1 - y) * W * 4;
+      for (let x = 0; x < W; x++) {
+        const i = src + x * 4;
+        depth[y * W + x] = (packed[i] / 255 + packed[i + 1] / 65025 + packed[i + 2] / 16581375) * far;
+      }
+    }
+  }
+
+  /** Colour of pixel (x, y) with y measured from the top; returns index into this.rgba. */
+  pixelIndex(x, y) { return ((this.height - 1 - y) * this.width + x) * 4; }
+
+  /** Back-projects pixel (x, y) at view depth d to a world position. */
+  toWorld(x, y, d, out) {
+    const W = this.width, H = this.height;
+    const nx = ((x + 0.5) / W) * 2 - 1, ny = 1 - ((y + 0.5) / H) * 2;
+    out.set(nx * d * this.tanHalf * (W / H), ny * d * this.tanHalf, -d);
+    return out.applyMatrix4(this.camera.matrixWorld);
+  }
+
+  dispose() {
+    this.colorTarget.dispose();
+    this.depthTarget.dispose();
+    this.depthMaterial.dispose();
+  }
+}
