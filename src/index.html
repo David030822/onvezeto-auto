@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Önvezető autó</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600&display=swap">
+<style>
+  /* Layout from the drone: the 3D view fills the screen, the HUD canvas lies over it, and
+     instrument panels sit in the corners. Fonts fall back to system ones offline (file://). */
+  :root {
+    color-scheme: dark;
+    --sky: #c4dbe8;
+    --panel: rgba(14, 22, 30, 0.82);
+    --panel-solid: #0e161e;
+    --line: rgba(220, 232, 240, 0.16);
+    --ink: #edf2f5;
+    --muted: #a3b3bd;
+    --accent: #ffc247;
+    --display: "Barlow Condensed", "Arial Narrow", system-ui, sans-serif;
+    --body: "Barlow", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--sky); color: var(--ink); font: 400 14px/1.4 var(--body); overflow: hidden; }
+  #view, #hud { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #view { touch-action: none; }
+  #hud { pointer-events: none; }
+
+  .panel { position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; backdrop-filter: blur(6px); }
+  h1 { font: 600 24px/1 var(--display); letter-spacing: 0.04em; text-transform: uppercase; margin: 0; text-wrap: balance; }
+  h2 { font: 600 13px/1 var(--display); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); margin: 0; }
+  p { margin: 0; }
+
+  #status { top: 16px; left: 16px; width: min(300px, calc(100vw - 32px)); padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+  #status .lead { color: var(--muted); font-size: 13px; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; margin: 0; }
+  .stats div { display: flex; flex-direction: column; gap: 2px; }
+  .stats dt { color: var(--muted); font-size: 12px; }
+  .stats dd { margin: 0; font: 600 22px/1.1 var(--display); font-variant-numeric: tabular-nums; }
+
+  #map-panel { right: 16px; bottom: 16px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  #minimap { width: min(220px, 42vw); height: min(220px, 42vw); display: block; border-radius: 3px; background: #0a1016; }
+  #map-panel p { color: var(--muted); font-size: 12px; }
+
+  #hint { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 7px 12px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+
+  #loading { position: fixed; inset: 0; background: var(--panel-solid); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  #loading[hidden] { display: none; }
+  .loadbox { width: min(420px, 100%); display: flex; flex-direction: column; gap: 14px; }
+  .loadbox p { color: var(--muted); }
+  .bar { height: 6px; background: rgba(237, 242, 245, 0.12); border-radius: 3px; overflow: hidden; }
+  #load-bar { height: 100%; width: 0; background: var(--accent); transition: width 0.2s; }
+  @media (prefers-reduced-motion: reduce) { #load-bar { transition: none; } }
+  @media (max-width: 760px) { #hint { display: none; } .stats dd { font-size: 19px; } }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<canvas id="hud"></canvas>
+
+<section class="panel" id="status" aria-label="Állapot">
+  <h1>Önvezető autó</h1>
+  <p class="lead">Egy autó vezeti magát egy generált városban. Saját, a böngészőben tanított neurális hálók látnak és vezetnek. Ez még a váz: a város és az autó a következő lépésekben jön.</p>
+  <dl class="stats">
+    <div><dt>Világ</dt><dd id="st-seed">–</dd></div>
+    <div><dt>Kép/mp</dt><dd id="st-fps">–</dd></div>
+  </dl>
+</section>
+
+<p class="panel" id="hint">Helyőrző jelenet: talaj és egy doboz</p>
+
+<section class="panel" id="map-panel" aria-label="Térkép">
+  <h2>Térkép</h2>
+  <canvas id="minimap" width="440" height="440"></canvas>
+  <p>A város térképe itt fog megjelenni.</p>
+</section>
+
+<div id="loading">
+  <div class="loadbox">
+    <h1 id="load-title">Indítás</h1>
+    <div class="bar"><div id="load-bar"></div></div>
+    <p id="load-detail">&nbsp;</p>
+    <p>Később itt tanulnak a hálók: a szimulátor nézeteket renderel, maga címkézi fel őket, és a hálók ebből tanulnak.</p>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
