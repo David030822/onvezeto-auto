@@ -1,6 +1,7 @@
 // Geometry helpers shared by the city's meshes. Everything is coloured per vertex and drawn with
 // one shared Lambert material, as in the drone: few materials means few draw calls.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /**
  * Adds a per-vertex colour attribute (single colour with a little variation).
@@ -127,4 +128,62 @@ export class QuadBuilder {
     g.computeBoundingSphere();
     return g;
   }
+}
+
+/**
+ * Fractal n-ary tree with random perturbation (vv2: "n-áris fák, véletlen perturbáció").
+ * Ported unchanged from the drone (reference/felderito-dron/src/world.js, makeTreeGeometry()):
+ * each branch ends in three shorter children, turned by random angles, two levels deep.
+ */
+export function makeTreeGeometry(rand) {
+  const parts = [];
+  const up = new THREE.Vector3(0, 1, 0);
+  const leafHex = [0x2f8f3e, 0x3da34a, 0x2b7d48][Math.floor(rand() * 3)];
+
+  function branch(start, dir, length, radius, depth) {
+    const end = start.clone().addScaledVector(dir, length);
+    const cyl = new THREE.CylinderGeometry(radius * 0.65, radius, length, 5, 1);
+    cyl.translate(0, length / 2, 0);
+    cyl.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dir));
+    cyl.translate(start.x, start.y, start.z);
+    parts.push(paint(cyl, 0x6b4a2b, 0.25, rand));
+
+    if (depth === 0) {
+      const leaf = new THREE.IcosahedronGeometry(length * (0.8 + rand() * 0.4), 0);
+      leaf.translate(end.x, end.y, end.z);
+      parts.push(paint(leaf, leafHex, 0.35, rand));
+      return;
+    }
+    const children = 3;
+    const side = new THREE.Vector3(1, 0, 0);
+    if (Math.abs(dir.x) > 0.9) side.set(0, 0, 1);
+    side.cross(dir).normalize();
+    const twist = rand() * Math.PI * 2;
+    for (let i = 0; i < children; i++) {
+      const spread = 0.45 + rand() * 0.4;                         // angle away from the parent
+      const around = twist + (i / children) * Math.PI * 2 + (rand() - 0.5) * 0.8;
+      const d = dir.clone().applyAxisAngle(side, spread).applyAxisAngle(dir, around).normalize();
+      branch(end, d, length * (0.62 + rand() * 0.12), radius * 0.6, depth - 1);
+    }
+  }
+  branch(new THREE.Vector3(0, 0, 0), up, 2.6, 0.32, 2);
+  const geo = mergeGeometries(parts);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Street lamp: pole, an arm reaching along local +x (towards the road) and a flat head. Plain
+ * Lambert like everything else for now; the lit lamp head for night driving comes with M7.
+ */
+export function makeLampGeometry(rand) {
+  const pole = new THREE.CylinderGeometry(0.07, 0.11, 7, 6, 1);
+  pole.translate(0, 3.5, 0);
+  const arm = new THREE.BoxGeometry(1.8, 0.08, 0.08);
+  arm.translate(0.9, 6.9, 0);
+  const head = new THREE.BoxGeometry(0.7, 0.14, 0.32);
+  head.translate(1.75, 6.82, 0);
+  const geo = mergeGeometries([paint(pole, 0x5d6266, 0.1, rand), paint(arm, 0x5d6266, 0.1, rand), paint(head, 0xdcdcd0, 0.05, rand)]);
+  geo.computeVertexNormals();
+  return geo;
 }
