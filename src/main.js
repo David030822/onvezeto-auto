@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { createPlaceholderWorld } from './world/placeholder.js';
 import { createCityWorld } from './world/city-world.js';
 import { runBench, showBench } from './bench/page.js';
+import { runFps, showFps } from './bench/fps.js';
 import { FreeCamera } from './ui/freecam.js';
 import { Minimap } from './ui/minimap.js';
 
@@ -46,6 +47,7 @@ function loadWorld(newSeed, create = (sd) => createCityWorld(sd, { showLanes: LA
 }
 
 function resize() {
+  if (state.phase === 'fps') return;                    // fixed 1080p while measuring
   const w = canvas.clientWidth, h = canvas.clientHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
@@ -138,7 +140,31 @@ async function startBench() {
   state.phase = 'done';
 }
 
-(/bench/.test(hash) ? startBench() : start()).catch((err) => {
+// #fps flies a fixed path through the city at 1080p and reports the frame rate (issue #29).
+// #fps-quick runs it for 4 s instead of 20, for the headless test.
+async function startFps() {
+  resize();
+  state.phase = 'world';
+  progress('Világ generálása', 'Utcák, sávok, épületek, parkok', 0.3);
+  await nextFrame();
+  loadWorld(seed);
+  state.seed = seed;
+  state.city = world.summary;
+  state.phase = 'fps';
+  // The loading screen would cover the view being measured; progress goes to the hint line.
+  $('loading').hidden = true;
+  let shown = '';
+  const ui = { progress: (title, detail) => { const t = `${title}: ${detail}`; if (t !== shown) $('hint').textContent = shown = t; } };
+  const result = await runFps({ renderer, scene, camera, world, seconds: QUICK ? 4 : 20, ui, nextFrame });
+  state.fpsRun = result;
+  showFps(result, $('bench'));
+  $('bench').hidden = false;
+  $('loading').hidden = true;
+  state.phase = 'done';
+}
+
+const mode = /bench/.test(hash) ? startBench : /fps/.test(hash) ? startFps : start;
+mode().catch((err) => {
   console.error(err);
   state.phase = 'error';
   state.error = String(err && err.message ? err.message : err);
