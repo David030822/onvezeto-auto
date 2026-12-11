@@ -193,6 +193,12 @@ frame rate measured.
 bicycle-model physics, chase and cockpit cameras, route planner on the lane graph, expert driver
 (pure pursuit on the lane centre-line with a speed profile for curves).
 *Exit:* ten simulated minutes in an empty city with lateral error under 0.6 m throughout.
+*Measured* on 2026-12-11 (`npm run sim`, `test/harness.test.js`, Node 22 in a cloud container):
+on seeds 1–5 and 2026, ten simulated minutes each, the worst lateral error (rear axle to route)
+is **0.226 m** on every seed, p95 0.15–0.17 m, mean 0.023–0.028 m. Each run covers 5.3–5.4 km
+through 44–51 junctions and 7–8 completed trips at a mean 32 km/h, top 39.3 km/h (limit 40).
+The harness runs at over 10,000× real time, so data collection in M5 is not bound by the
+simulation.
 
 **M3 — Traffic.** Lights with fixed cycles and an all-red phase; other cars using the expert logic
 plus car-following (Intelligent Driver Model) and a keep-the-junction-clear rule; parked cars;

@@ -40,6 +40,7 @@ export class ExpertDriver {
     this.targetSpeed = 0;             // m/s, the label the driving network learns (M5)
     this.steerAngle = 0;              // rad at the wheels, the other label
     this.trips = 0;
+    this.tripEnds = [];               // route distances where a finished trip handed over to the next
     this.proj = { s: 0, lateral: 0 };
     this.look = { x: 0, z: 0, heading: 0 };
   }
@@ -49,6 +50,7 @@ export class ExpertDriver {
     this.route = route;
     this.s = route.startS;
     this.trips = 1;
+    this.tripEnds.length = 0;
     this.pid.reset();
     this.buildProfile();
   }
@@ -93,6 +95,7 @@ export class ExpertDriver {
     this.lateral = this.proj.lateral;
     if (r.endS - this.s < o.extendBefore) {
       const next = this.planner.next(r.to.lane, r.to.s);
+      this.tripEnds.push(r.endS);
       this.route = joinRoutes(this.graph, r, next);
       this.trips++;
       this.buildProfile();
