@@ -11,6 +11,7 @@ import { runBench, showBench } from './bench/page.js';
 const $ = (id) => document.getElementById(id);
 const hash = location.hash || '';
 const QUICK = /quick/.test(hash);                       // small training run, for testing (used from M4)
+const LANES = /lanes/.test(hash);                       // draw the lane graph over the city (M1.2)
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
@@ -31,7 +32,7 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(60, 1, 0.5, 2500);
 
 let world = null;
-function loadWorld(newSeed, create = createCityWorld) {
+function loadWorld(newSeed, create = (sd) => createCityWorld(sd, { showLanes: LANES })) {
   if (world) {
     scene.remove(world.group);
     world.group.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
@@ -71,13 +72,21 @@ function progress(title, detail, fraction) {
 // ---------------------------------------------------------------------------
 const target = new THREE.Vector3(0, 0, 0);
 let last = performance.now(), frames = 0, fpsT = last, angle = 0.6;
+// Tests and screenshots can pin the camera: window.__app.view([x, y, z], [tx, ty, tz]); view() frees it.
+let pinned = false;
+state.view = (pos, look) => {
+  pinned = Boolean(pos);
+  if (pinned) { camera.position.set(...pos); target.set(...look); camera.lookAt(target); } else target.set(0, 0, 0);
+};
 function loop(now) {
   if (state.phase !== 'run') { requestAnimationFrame(loop); return; }   // paused while retraining
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  angle += CONFIG.orbitSpeed * dt;
-  camera.position.set(Math.cos(angle) * CONFIG.orbitRadius, CONFIG.orbitHeight, Math.sin(angle) * CONFIG.orbitRadius);
-  camera.lookAt(target);
+  if (!pinned) {
+    angle += CONFIG.orbitSpeed * dt;
+    camera.position.set(Math.cos(angle) * CONFIG.orbitRadius, CONFIG.orbitHeight, Math.sin(angle) * CONFIG.orbitRadius);
+    camera.lookAt(target);
+  }
   renderer.render(scene, camera);
   frames++;
   if (now - fpsT > 1000) {
