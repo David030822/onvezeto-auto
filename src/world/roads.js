@@ -13,7 +13,8 @@ export const COLORS = Object.freeze({
   junction: 0x4a4e53,
   sidewalk: 0xb7b2a7,
   kerb: 0x9d988e,
-  lot: 0x8e957f,           // bare lot until buildings and parks fill it (M1.4, M1.5)
+  lot: 0x9a968c,           // courtyards behind the buildings
+  park: 0x6f9a4c,          // park lawns (trees and paths in M1.5)
   ground: 0x76955a,        // grass beyond the city
 });
 
@@ -38,8 +39,8 @@ export function lotRect(block) {
   return { minX: block.minX + w, maxX: block.maxX - w, minZ: block.minZ + w, maxZ: block.maxZ - w };
 }
 
-/** Builds the city surface. Returns { mesh, triangles }. */
-export function buildRoadMesh(city, material) {
+/** Builds the city surface. `parks` lists the block ids drawn as lawn. Returns { mesh, triangles }. */
+export function buildRoadMesh(city, material, { parks = [] } = {}) {
   const q = new QuadBuilder(rngFor(city.seed, SALT.surface));
   const k = DIMS.kerb;
 
@@ -51,7 +52,7 @@ export function buildRoadMesh(city, material) {
     const lot = lotRect(b);
     const hole = [[lot.minX, lot.minZ], [lot.maxX, lot.minZ], [lot.maxX, lot.maxZ], [lot.minX, lot.maxZ]];
     q.polygon(outline, [hole], k, COLORS.sidewalk);
-    q.top(lot, k, COLORS.lot);
+    q.top(lot, k, parks.includes(b.id) ? COLORS.park : COLORS.lot);
     q.wall(outline, (b.minX + b.maxX) / 2, (b.minZ + b.maxZ) / 2, 0, k, COLORS.kerb);
     // Fillets: the road between each rectangle corner and the rounded kerb, as a triangle fan.
     const per = outline.length / 4;

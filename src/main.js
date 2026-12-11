@@ -91,6 +91,8 @@ function loop(now) {
   frames++;
   if (now - fpsT > 1000) {
     state.fps = Math.round((frames * 1000) / (now - fpsT));
+    state.drawCalls = renderer.info.render.calls;          // of the last frame (PLAN.md §4: under 300)
+    state.triangles = renderer.info.render.triangles;
     frames = 0; fpsT = now;
     $('st-fps').textContent = String(state.fps);
   }
