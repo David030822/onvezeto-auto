@@ -123,6 +123,26 @@ random inputs. Forward passes and training samples per second:
 For comparison, the cloud container (4 cores, SwiftShader software GPU) measured 1,750 / 1,519
 for the perception network in a worker and 8.8 ms per capture under load: about 0.6× the Mac.
 
+### City frame rate (M1, #29)
+
+*Measured* on 2026-12-11 on the same MacBook Pro (Apple M1 Pro, Chrome 158, Metal) with the
+page's `#fps` mode (`src/bench/fps.js`): seed 2026, rendered at 1920 × 1080, 20 s on a fixed path
+(70% at eye height along a central street, 30% circling above the city at 180 m).
+
+| Part | Frames | Median fps | 5th-percentile fps | Worst frame |
+|---|---:|---:|---:|---:|
+| Street level | 1,679 | 120.5 | 107.5 | 10.5 ms |
+| From above | 721 | 120.5 | 107.5 | 9.5 ms |
+| All | 2,400 | 120.5 | 107.5 | 10.5 ms |
+
+- The page ran at the display's 120 Hz refresh limit throughout (median frame 8.3 ms, 95th
+  percentile 9.3 ms), so the real headroom is larger than the table shows. Target: 60 fps.
+- **8 draw calls** (roads, paint, buildings, 4 tree variants, lamps) and 363,236 triangles, most of
+  them the drone's fractal trees. Target: under 300 draw calls.
+- RGB-D capture at 256 × 160 at street level in the city: **2.0 ms** median, 3.4 ms at the 95th
+  percentile, up from 1.1 ms on the placeholder scene. At 8–10 Hz this is about 2% of a frame
+  budget per camera, so the trees stay as they are.
+
 ### What that buys
 
 Measured rates applied to the planned workloads. Data collection is still a guess until M4.
@@ -133,7 +153,7 @@ Measured rates applied to the planned workloads. Data collection is still a gues
 | Perception training | 20,000 patches × 12 epochs | **88 s** on one thread, **23 s** on 4 workers | 1–2 min, under 1 min on 4 |
 | Driving network | 32 × 32 × 4 grid | **0.24 ms** per step | ~0.4 ms |
 | Driving training | 6,000 frames × 15 epochs | **32 s** on one thread (about 9 s on 4 workers, by the same scaling) | about half a minute |
-| RGB-D capture | 256 × 160, two passes | **1.1 ms** per frame under load | not estimated |
+| RGB-D capture | 256 × 160, two passes | **1.1 ms** per frame under load, **2.0 ms** in the city | not estimated |
 | Data collection | ~600 labelled views, ~4,000 expert frames | not measured yet; capture itself is cheap, so it depends on the simulation | 30–60 s |
 | **First load in total** | | **about 1–1.5 minutes** with 4 workers and the 30–60 s guess for collection | 1–3 minutes |
 
@@ -148,6 +168,7 @@ or run at 8 Hz. Decided in M4; the capture cost (1 ms) does not change it.
   intersections of which 15–20 have lights
 - About 200 buildings, 30 moving cars, 60 parked cars, 50 pedestrians, street trees and lamps
 - Everything instanced and low-poly; target under 300 draw calls and 60 fps on a laptop GPU
+  (*measured* in M1: 8 draw calls, 120 fps at 1080p, the display's limit)
 - Speed limit 40 km/h. Stopping from that speed at a comfortable 3 m/s² takes about 21 m, so
   lights and obstacles must be recognised at 25–30 m
 
