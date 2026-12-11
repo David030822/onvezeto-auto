@@ -14,7 +14,8 @@ export const COLORS = Object.freeze({
   sidewalk: 0xb7b2a7,
   kerb: 0x9d988e,
   lot: 0x9a968c,           // courtyards behind the buildings
-  park: 0x6f9a4c,          // park lawns (trees and paths in M1.5)
+  park: 0x6f9a4c,          // park lawns
+  path: 0xc7b99a,          // park paths
   ground: 0x76955a,        // grass beyond the city
 });
 
@@ -40,7 +41,7 @@ export function lotRect(block) {
 }
 
 /** Builds the city surface. `parks` lists the block ids drawn as lawn. Returns { mesh, triangles }. */
-export function buildRoadMesh(city, material, { parks = [] } = {}) {
+export function buildRoadMesh(city, material, { parks = [], paths = [] } = {}) {
   const q = new QuadBuilder(rngFor(city.seed, SALT.surface));
   const k = DIMS.kerb;
 
@@ -52,7 +53,8 @@ export function buildRoadMesh(city, material, { parks = [] } = {}) {
     const lot = lotRect(b);
     const hole = [[lot.minX, lot.minZ], [lot.maxX, lot.minZ], [lot.maxX, lot.maxZ], [lot.minX, lot.maxZ]];
     q.polygon(outline, [hole], k, COLORS.sidewalk);
-    q.top(lot, k, parks.includes(b.id) ? COLORS.park : COLORS.lot);
+    if (parks.includes(b.id)) drawPark(q, lot, paths.filter((p) => p.block === b.id), k);
+    else q.top(lot, k, COLORS.lot);
     q.wall(outline, (b.minX + b.maxX) / 2, (b.minZ + b.maxZ) / 2, 0, k, COLORS.kerb);
     // Fillets: the road between each rectangle corner and the rounded kerb, as a triangle fan.
     const per = outline.length / 4;
@@ -81,4 +83,16 @@ export function buildRoadMesh(city, material, { parks = [] } = {}) {
   const mesh = new THREE.Mesh(q.build(), material);
   mesh.name = 'roads';
   return { mesh, triangles: q.triangles };
+}
+
+// A park lot: its paths, and the lawn as the rectangles left between them (no coplanar overlap).
+// The paths are a cross, one full-width strip along x and two halves along z (greenery.js).
+function drawPark(q, lot, paths, y) {
+  for (const p of paths) q.top(p, y, COLORS.path);
+  if (!paths.length) { q.top(lot, y, COLORS.park); return; }
+  const across = paths[0], up = paths[1];
+  const xs = [lot.minX, up.minX, up.maxX, lot.maxX], zs = [lot.minZ, across.minZ, across.maxZ, lot.maxZ];
+  for (const [i, j] of [[0, 0], [2, 0], [0, 2], [2, 2]]) {
+    q.top({ minX: xs[i], maxX: xs[i + 1], minZ: zs[j], maxZ: zs[j + 1] }, y, COLORS.park);
+  }
 }
