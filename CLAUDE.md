@@ -18,8 +18,11 @@ already exists.
   this file and `reference/`.
 - 2026-12-09: `PLAN.md` §9 open questions decided (follow-on project, bundled weights by
   default, demo on David's MacBook Pro in Chrome).
-- **Next: M0** (epic #1), sub-issues #9–#14. Suggested order: #9 toolchain, #10 noise,
-  #13 test harness, #11 layer library, #12 RGB-D camera, #14 benchmark.
+- 2026-12-11: **M0 work items done** (#9–#14 merged): build and dev server, `noise.js`, layer
+  library, RGB-D camera, test harness with the import-boundary test, `#bench` page. Browser
+  numbers from David's Mac are in `PLAN.md` §4; the proposed network sizes hold. Epic #1 is
+  David's to close.
+- **Next: M1** (epic #2), the city. Create its sub-issues from the epic's planned list.
 - Epics: M0 #1, M1 #2, M2 #3, M3 #4, M4 #5, M5 #6, M6 #7, M7 #8.
 
 ## Rules
@@ -148,11 +151,12 @@ Use the dependency versions from `reference/felderito-dron/package.json` to star
 
 ## Budgets
 
-Baseline measured on David's Mac (Apple silicon, Node 22, one thread): the drone's `TinyCNN` does
-5,000 forward passes per second and trains at about 4,500 samples per second. Targets: first-load
-learning in 1–3 minutes, 60 fps in the main view, sensors and perception at 8–10 Hz, inference in
-a Web Worker. Details and the reasoning are in `PLAN.md` §4; #14 replaces the estimates with
-browser measurements.
+Measured in Chrome on David's MacBook Pro (M1 Pro) with the `#bench` page: the perception
+network does about 3,100 forward passes and 2,700 training samples per second in one worker
+(97 ms for 300 windows), the driving network 0.24 ms per step, an RGB-D capture at 256 × 160
+about 1 ms. Targets: first-load learning in 1–3 minutes, 60 fps in the main view, sensors and
+perception at 8–10 Hz, inference in Web Workers. Details in `PLAN.md` §4; re-run `#bench` after
+changing a network or the layer library.
 
 ## Working with GitHub
 
