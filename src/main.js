@@ -9,11 +9,14 @@ import { createCityWorld } from './world/city-world.js';
 import { runBench, showBench } from './bench/page.js';
 import { runFps, showFps } from './bench/fps.js';
 import { FreeCamera } from './ui/freecam.js';
-import { CarMesh } from './sim/car-mesh.js';
+import { CarMesh, CAR } from './sim/car-mesh.js';
 import { nearestLane, pointAt } from './world/lanes.js';
 import { rngFor, SALT } from './world/city.js';
 import { makeSolidMaterial } from './world/geometry.js';
 import { Minimap } from './ui/minimap.js';
+import { Vehicle, STEP, VEHICLE } from './sim/vehicle.js';
+import { ChaseCamera, CockpitCamera } from './ui/carcam.js';
+import { DriveKeys } from './ui/drive-keys.js';
 
 const $ = (id) => document.getElementById(id);
 const hash = location.hash || '';
@@ -36,6 +39,9 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(60, 1, 0.5, 1500);
 const freecam = new FreeCamera(camera, canvas);
 const minimap = new Minimap($('minimap'));
+const chase = new ChaseCamera(camera);
+const cockpit = new CockpitCamera(camera);
+const driveKeys = new DriveKeys();
 
 let world = null;
 function loadWorld(newSeed, create = (sd) => createCityWorld(sd, { showLanes: LANES })) {
@@ -78,22 +84,75 @@ function progress(title, detail, fraction) {
 // Main loop (no allocation per frame)
 // ---------------------------------------------------------------------------
 let last = performance.now(), frames = 0, fpsT = last, mapT = 0;
-// Tests and screenshots place the camera: window.__app.view([x, y, z], [tx, ty, tz]).
-state.view = (pos, look) => freecam.lookFrom(...pos, ...look);
+// Views (M2.3): C cycles chase → cockpit → free. The hint line and the panel name the active one.
+const VIEWS = ['chase', 'cockpit', 'free'];
+const VIEW_NAMES = { chase: 'követő', cockpit: 'vezetőülés', free: 'szabad' };
+const HINTS = {
+  car: '↑/W: gáz · ↓/S: fék · ←/→ vagy A/D: kormány · C: nézet · L: sávok · másik város: #w123',
+  free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · L: sávok · másik város: #w123',
+};
+function setView(mode) {
+  state.viewMode = mode;
+  if (mode === 'chase') chase.snap(vehicle);
+  else if (mode === 'cockpit') cockpit.snap(vehicle);
+  else {
+    // Leave the car view from where the camera is, looking the same way.
+    camera.getWorldDirection(lookDir);
+    freecam.lookFrom(camera.position.x, camera.position.y, camera.position.z,
+      camera.position.x + lookDir.x, camera.position.y + lookDir.y, camera.position.z + lookDir.z);
+  }
+  // From the driver's seat the car's own body would fill the lower half of the view (the low-poly
+  // body has no interior, and its sloped bonnet sits close below the eye), so the car is hidden.
+  // The sensor cameras of M4 sit at the same place and must not see the car either.
+  car.group.visible = mode !== 'cockpit';
+  $('st-view').textContent = VIEW_NAMES[mode];
+  $('hint').textContent = mode === 'free' ? HINTS.free : HINTS.car;
+}
+const lookDir = new THREE.Vector3();
+// Tests and screenshots place the camera: window.__app.view([x, y, z], [tx, ty, tz]) switches to
+// the free camera first.
+state.view = (pos, look) => { if (state.viewMode !== 'free') setView('free'); freecam.lookFrom(...pos, ...look); };
 state.camera = freecam.pose;                                // read by the browser test
+state.eye = camera.position;                                // where the active camera is
 freecam.onKey = (k) => {
   if (k === 'l' && world && world.laneOverlay) world.laneOverlay.visible = !world.laneOverlay.visible;
+  if (k === 'c' && state.phase === 'run') setView(VIEWS[(VIEWS.indexOf(state.viewMode) + 1) % VIEWS.length]);
 };
+
+// The car's motion runs in fixed 1/60 s steps whatever the frame rate (vehicle.js); the frame
+// takes as many steps as the time it covers.
+let simTime = 0, spin = 0;
+function stepCar(dt) {
+  simTime += dt;
+  while (simTime >= STEP) {
+    simTime -= STEP;
+    const ctl = state.viewMode === 'free' ? IDLE : driveKeys.update(vehicle.speed, VEHICLE);
+    const before = vehicle.distance;
+    vehicle.step(ctl);
+    spin += (vehicle.distance - before) / CAR.wheelRadius;
+  }
+  car.setPose(vehicle.x, vehicle.z, vehicle.heading);
+  car.setWheels(vehicle.steer, spin);
+  const s = state.car;
+  s.x = vehicle.x; s.z = vehicle.z; s.heading = vehicle.heading; s.speed = vehicle.speed; s.steer = vehicle.steer;
+}
+const IDLE = { steer: 0, throttle: 0, brake: 0.3 };        // the car waits while you look around
+
 function loop(now) {
   if (state.phase !== 'run') { requestAnimationFrame(loop); return; }   // paused while retraining
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  freecam.update(dt);
+  stepCar(dt);
+  if (state.viewMode === 'chase') chase.update(vehicle, dt);
+  else if (state.viewMode === 'cockpit') cockpit.update(vehicle);
+  else freecam.update(dt);
   renderer.render(scene, camera);
   if (now - mapT > CONFIG.minimapInterval) {
     mapT = now;
     const halfFov = Math.atan(Math.tan((camera.fov * Math.PI) / 360) * camera.aspect);
-    minimap.draw(freecam.pose.x, freecam.pose.z, freecam.pose.yaw, halfFov);
+    camera.getWorldDirection(lookDir);
+    minimap.draw(camera.position.x, camera.position.z, Math.atan2(-lookDir.x, -lookDir.z), halfFov);
+    $('st-speed').textContent = String(Math.round(vehicle.speed * 3.6));
   }
   frames++;
   if (now - fpsT > 1000) {
@@ -124,6 +183,7 @@ async function start() {
   freecam.lookFrom(0, 160, world.city.bounds.maxZ + 40, 0, 0, 0);
   minimap.setWorld(world);
   placeCar();
+  setView('chase');
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
   $('loading').hidden = true;
@@ -131,9 +191,10 @@ async function start() {
   state.phase = 'run';
   requestAnimationFrame(loop);
 }
-// The car (M2). For now it is parked on the road lane nearest the city centre; the vehicle model
-// and the expert driver move it from M2.2 on.
+// The car (M2). It starts on the road lane nearest the city centre and is driven by hand for now
+// (M2.3); the expert driver takes the wheel in M2.5.
 let car = null;
+const vehicle = new Vehicle();
 function placeCar() {
   if (!car) {
     car = new CarMesh(makeSolidMaterial(), rngFor(seed, SALT.car));
@@ -142,9 +203,11 @@ function placeCar() {
   const near = nearestLane(world.lanes, 0, 0, 'road');
   const lane = world.lanes.lanes[near.lane];
   const p = pointAt(lane, near.s);
+  vehicle.x = p.x; vehicle.z = p.z; vehicle.heading = p.heading;
+  vehicle.speed = 0; vehicle.steer = 0; vehicle.distance = 0;
   car.setPose(p.x, p.z, p.heading);
   car.setWheels(0, 0);
-  state.car = { x: p.x, z: p.z, heading: p.heading };
+  state.car = { x: p.x, z: p.z, heading: p.heading, speed: 0, steer: 0 };
 }
 
 // #bench measures the layer library and the RGB-D camera instead of running the scene (issue #14).

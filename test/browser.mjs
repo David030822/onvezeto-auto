@@ -97,6 +97,48 @@ async function freeCameraChecks(page) {
   console.log(`free camera: forward, floor and edge checks done (stopped at x = ${c.x.toFixed(1)}, edge ${c.bounds.maxX.toFixed(1)})`);
 }
 
+// Car views (M2.3, #40): the page starts in the chase view; C cycles chase → cockpit → free. While
+// the car drives (↑ held), the chase camera stays 4–14 m from the car and the cockpit camera sits
+// at the driver's eye, under 2.5 m from the rear axle. Distances are sampled for 5 s in each view.
+async function carViewChecks(page) {
+  const read = () => page.evaluate(() => {
+    const a = window.__app, e = a.eye, c = a.car;
+    return { view: a.viewMode, d: Math.hypot(e.x - c.x, e.y, e.z - c.z), x: c.x, z: c.z, speed: c.speed };
+  });
+  const sample = async (ms) => {
+    const out = [];
+    for (let t = 0; t < ms; t += 250) { out.push(await read()); await page.waitForTimeout(250); }
+    return out;
+  };
+  let r = await read();
+  if (r.view !== 'chase') fail(`car views: starts in ${r.view}, expected chase`);
+  const start = r;
+  await page.keyboard.down('ArrowUp');
+  const chaseRun = await sample(5000);
+  await page.screenshot({ path: 'shot-chase.png' });
+  await page.keyboard.press('c');
+  r = await read();
+  if (r.view !== 'cockpit') fail(`car views: C from chase gave ${r.view}, expected cockpit`);
+  const cockpitRun = await sample(5000);
+  await page.screenshot({ path: 'shot-cockpit.png' });
+  await page.keyboard.up('ArrowUp');
+  await page.keyboard.press('c');
+  r = await read();
+  if (r.view !== 'free') fail(`car views: C from cockpit gave ${r.view}, expected free`);
+  await page.keyboard.press('c');
+  r = await read();
+  if (r.view !== 'chase') fail(`car views: C from free gave ${r.view}, expected chase`);
+
+  const moved = Math.hypot(r.x - start.x, r.z - start.z);
+  if (!(moved > 5)) fail(`car views: the car moved only ${moved.toFixed(2)} m with ↑ held for 10 s`);
+  const range = (run) => [Math.min(...run.map((s) => s.d)), Math.max(...run.map((s) => s.d))];
+  const [c0, c1] = range(chaseRun), [k0, k1] = range(cockpitRun);
+  if (!(c0 >= 4 && c1 <= 14)) fail(`chase camera: distance to the car ${c0.toFixed(2)}–${c1.toFixed(2)} m, expected 4–14 m`);
+  if (!(k0 >= 1 && k1 <= 2.5)) fail(`cockpit camera: distance to the rear axle ${k0.toFixed(2)}–${k1.toFixed(2)} m, expected 1–2.5 m`);
+  const top = Math.max(...chaseRun.concat(cockpitRun).map((s) => s.speed));
+  console.log(`car views: chase ${c0.toFixed(2)}–${c1.toFixed(2)} m, cockpit ${k0.toFixed(2)}–${k1.toFixed(2)} m, car moved ${moved.toFixed(1)} m, top speed ${(top * 3.6).toFixed(1)} km/h; screenshots shot-chase.png, shot-cockpit.png`);
+}
+
 try {
   if (mode === 'run') {
     const { page } = await open(base, 'http');
@@ -110,6 +152,7 @@ try {
     if (!rendered) fail('http: no frames rendered within 30 s');
     await page.screenshot({ path: 'shot-run.png' });
     console.log('screenshot shot-run.png');
+    await carViewChecks(page);
     await freeCameraChecks(page);
     await page.close();
 
