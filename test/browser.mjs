@@ -165,6 +165,19 @@ try {
     console.log('screenshot shot-lanes.png');
     await lanePage.close();
 
+    // #route draws the planned route (M2.4, #41) on the road and on the minimap.
+    const { page: routePage, app: routeApp } = await open(`${base}#route`, 'route');
+    const rt = routeApp && routeApp.route;
+    if (!rt || !(rt.length > 0 && rt.junctions > 0 && rt.next.turn)) fail(`route: no route in window.__app.route (${JSON.stringify(rt)})`);
+    else console.log(`route: ${rt.length} m, ${rt.junctions} junctions (${rt.turns.join(' ')}), next: ${rt.next.turn} in ${rt.next.distance} m`);
+    const hasMesh = await routePage.evaluate(() => !!window.__app.routeOverlay);
+    if (!hasMesh) fail('route: no overlay in the scene');
+    await routePage.evaluate((c) => window.__app.view([c.x + 60, 260, c.z + 160], [c.x, 0, c.z - 40]), routeApp.car);
+    await routePage.waitForTimeout(500);
+    await routePage.screenshot({ path: 'shot-route.png' });
+    console.log('screenshot shot-route.png');
+    await routePage.close();
+
     // The epic's five seeds (M1.7, #29): each generates and renders without errors.
     for (const sd of [1, 2, 3, 4, 5]) {
       const { page: p, app: a } = await open(`${base}#w${sd}`, `seed ${sd}`);

@@ -154,7 +154,7 @@ npm run test:browser   # headless Chromium; first run: npx playwright install ch
 npm run test:browser -- fps   # 20 s frame-rate run of the #fps page (numbers only mean something on a real GPU)
 ```
 
-Hash options: `#w123` seed, `#lanes` lane overlay (also the L key), `#bench` network and sensor
+Hash options: `#w123` seed, `#lanes` lane overlay (also the L key), `#route` planned route overlay, `#bench` network and sensor
 benchmark, `#fps` 20 s frame-rate run at 1920 × 1080 (`#fps-quick`: 4 s).
 
 Use the dependency versions from `reference/felderito-dron/package.json` to start with.
