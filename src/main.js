@@ -9,6 +9,10 @@ import { createCityWorld } from './world/city-world.js';
 import { runBench, showBench } from './bench/page.js';
 import { runFps, showFps } from './bench/fps.js';
 import { FreeCamera } from './ui/freecam.js';
+import { CarMesh } from './sim/car-mesh.js';
+import { nearestLane, pointAt } from './world/lanes.js';
+import { rngFor, SALT } from './world/city.js';
+import { makeSolidMaterial } from './world/geometry.js';
 import { Minimap } from './ui/minimap.js';
 
 const $ = (id) => document.getElementById(id);
@@ -119,6 +123,7 @@ async function start() {
   // Start over the south edge of the city, looking north across it.
   freecam.lookFrom(0, 160, world.city.bounds.maxZ + 40, 0, 0, 0);
   minimap.setWorld(world);
+  placeCar();
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
   $('loading').hidden = true;
@@ -126,6 +131,22 @@ async function start() {
   state.phase = 'run';
   requestAnimationFrame(loop);
 }
+// The car (M2). For now it is parked on the road lane nearest the city centre; the vehicle model
+// and the expert driver move it from M2.2 on.
+let car = null;
+function placeCar() {
+  if (!car) {
+    car = new CarMesh(makeSolidMaterial(), rngFor(seed, SALT.car));
+    scene.add(car.group);
+  }
+  const near = nearestLane(world.lanes, 0, 0, 'road');
+  const lane = world.lanes.lanes[near.lane];
+  const p = pointAt(lane, near.s);
+  car.setPose(p.x, p.z, p.heading);
+  car.setWheels(0, 0);
+  state.car = { x: p.x, z: p.z, heading: p.heading };
+}
+
 // #bench measures the layer library and the RGB-D camera instead of running the scene (issue #14).
 async function startBench() {
   resize();
