@@ -100,18 +100,47 @@ thread, random inputs), running the drone's `TinyCNN` unchanged:
 - forward: 5,000 patches per second (0.2 ms each), so the 163 windows of one frame take 33 ms
 - training: about 4,500 samples per second (forward + backward + update)
 
-A real browser tab on the same machine should be in the same range; M0 measures it properly.
+### Browser measurement (M0, #14)
 
-### What that buys (estimates)
+*Measured* on 2026-12-11 on David's MacBook Pro (Apple M1 Pro, 8 cores, desktop Chrome 158,
+Metal), with the page's `#bench` mode (`src/bench/`). Median of three rounds after a warm-up,
+random inputs. Forward passes and training samples per second:
 
-| Item | Size | Cost |
-|---|---|---|
-| Perception network, about twice the drone's | ~300 windows per frame | ~100 ms per frame in a worker, 8–10 Hz |
-| Perception training | ~20,000 patches × 12 epochs | 1–2 min on one thread, under a minute on 4 workers |
-| Driving network | 32 × 32 grid input, ~0.4 ms per step | negligible while driving |
-| Driving training | ~6,000 frames × 15 epochs | about half a minute on one thread |
-| Data collection | ~600 labelled views, ~4,000 expert frames | GPU-bound, not measured yet; guess 30–60 s |
-| **First load in total** | | **roughly 1–3 minutes**, later loads instant |
+| Network | Main thread fwd | Main thread train | Worker fwd | Worker train |
+|---|---:|---:|---:|---:|
+| Drone `TinyCNN` (16×16 RGB, 8/16 filters, 4 classes) | 5,269 | 4,906 | 5,379 | 4,989 |
+| Perception (16×16 RGB, 12/24 filters, 6 classes) | 3,009 | 2,654 | 3,089 | 2,713 |
+| Driving (32×32×4 grid, conv 8/2, conv 16/2, dense 32, 2 outputs) | 4,174 | 2,784 | 4,151 | 2,843 |
+
+- The browser matches Node on the same machine (TinyCNN 5,379 vs 5,000 forward, 4,989 vs 4,500
+  training), and a worker runs as fast as the main thread.
+- Four workers in parallel on the perception network: 11,978 forward/s and 10,584 training
+  samples/s in total, 3.9× one worker.
+- RGB-D capture at 256 × 160 (colour pass, depth pass, both read back): 1.0 ms median on the
+  placeholder scene, 1.1 ms (p90 1.2 ms) with 1,990 instanced blocks added (5 draw calls, 23,894
+  triangles) as a stand-in for the city.
+
+For comparison, the cloud container (4 cores, SwiftShader software GPU) measured 1,750 / 1,519
+for the perception network in a worker and 8.8 ms per capture under load: about 0.6× the Mac.
+
+### What that buys
+
+Measured rates applied to the planned workloads. Data collection is still a guess until M4.
+
+| Item | Size | Cost (measured rate, Mac) | Plan said |
+|---|---|---|---|
+| Perception network, 1.9× the drone's multiply-adds | 300 windows per frame | **97 ms per frame** in one worker | ~100 ms |
+| Perception training | 20,000 patches × 12 epochs | **88 s** on one thread, **23 s** on 4 workers | 1–2 min, under 1 min on 4 |
+| Driving network | 32 × 32 × 4 grid | **0.24 ms** per step | ~0.4 ms |
+| Driving training | 6,000 frames × 15 epochs | **32 s** on one thread (about 9 s on 4 workers, by the same scaling) | about half a minute |
+| RGB-D capture | 256 × 160, two passes | **1.1 ms** per frame under load | not estimated |
+| Data collection | ~600 labelled views, ~4,000 expert frames | not measured yet; capture itself is cheap, so it depends on the simulation | 30–60 s |
+| **First load in total** | | **about 1–1.5 minutes** with 4 workers and the 30–60 s guess for collection | 1–3 minutes |
+
+**Sizes confirmed.** The perception candidate (12/24 filters) and the driving candidate stay.
+One correction: one worker at 97 ms per frame gives exactly 10 Hz with nothing to spare, so
+perception inference should split each frame's windows over two workers (about 50 ms per frame)
+or run at 8 Hz. Decided in M4; the capture cost (1 ms) does not change it.
 
 ### World (targets)
 
