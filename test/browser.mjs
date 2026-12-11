@@ -83,6 +83,15 @@ try {
     console.log('screenshot shot-run.png');
     await page.close();
 
+    // #lanes draws the lane graph; look down on the avenue crossing of the default seed (87.5, 116.5).
+    const { page: lanePage, app: laneApp } = await open(`${base}#lanes`, 'lanes');
+    if (!laneApp || !(laneApp.city && laneApp.city.connectors > 0)) fail('lanes: no lane graph in window.__app.city');
+    await lanePage.evaluate(() => window.__app.view([127, 55, 156], [87.5, 0, 116.5]));
+    await lanePage.waitForTimeout(500);
+    await lanePage.screenshot({ path: 'shot-lanes.png' });
+    console.log('screenshot shot-lanes.png');
+    await lanePage.close();
+
     const { page: filePage } = await open(pathToFileURL(join(DIST, 'index.html')).href, 'file://');
     await filePage.close();
 

@@ -16,6 +16,9 @@ export const DIMS = Object.freeze({
   lane: 3.5,        // lane width
   sidewalk: 3.5,    // sidewalk width, kerb to building line
   kerb: 0.15,       // kerb height: sidewalks and blocks sit this far above the road
+  // Kerb radius at block corners. With square corners a right turn from a 3.5 m lane would have
+  // a radius under 2 m; rounding the corner by 6 m gives every turn at least 7.75 m (lanes.js).
+  corner: 6,
 });
 
 const DEFAULTS = {
@@ -231,6 +234,46 @@ export function outerSidewalks(city) {
 export function junctionRects(city) {
   return city.nodes.filter((nd) => nd.hx > 0 && nd.hz > 0)
     .map((nd) => ({ node: nd.id, minX: nd.x - nd.hx, maxX: nd.x + nd.hx, minZ: nd.z - nd.hz, maxZ: nd.z + nd.hz }));
+}
+
+/**
+ * Outline of a block with rounded corners, as [x, z] points going around it. The block is still
+ * described by its rectangle; the corners cut away here are road (the fillets in roads.js).
+ */
+export function blockOutline(block, steps = 6) {
+  const r = DIMS.corner;
+  const { minX, maxX, minZ, maxZ } = block;
+  const corners = [
+    [minX + r, minZ + r, Math.PI],          // north-west, then clockwise on the map (z down)
+    [maxX - r, minZ + r, 1.5 * Math.PI],
+    [maxX - r, maxZ - r, 0],
+    [minX + r, maxZ - r, 0.5 * Math.PI],
+  ];
+  const pts = [];
+  for (const [cx, cz, a0] of corners) {
+    for (let k = 0; k <= steps; k++) {
+      const a = a0 + (k / steps) * (Math.PI / 2);
+      pts.push([cx + r * Math.cos(a), cz + r * Math.sin(a)]);
+    }
+  }
+  return pts;
+}
+
+/**
+ * True if (x, z) is on the road: inside the paved city, not on a block (with its rounded corners)
+ * and not on the outer sidewalk. Analytic, so it does not depend on how finely corners are drawn.
+ */
+export function onRoad(city, x, z) {
+  const b = city.bounds, w = DIMS.sidewalk;
+  if (x <= b.minX + w || x >= b.maxX - w || z <= b.minZ + w || z >= b.maxZ - w) return false;
+  const r = DIMS.corner;
+  for (const k of city.blocks) {
+    if (x <= k.minX || x >= k.maxX || z <= k.minZ || z >= k.maxZ) continue;
+    const cx = x < k.minX + r ? k.minX + r : x > k.maxX - r ? k.maxX - r : x;
+    const cz = z < k.minZ + r ? k.minZ + r : z > k.maxZ - r ? k.maxZ - r : z;
+    if (cx === x || cz === z || Math.hypot(x - cx, z - cz) < r) return false;
+  }
+  return true;
 }
 
 /** Overlap area of two axis-aligned rectangles; touching edges give 0. */

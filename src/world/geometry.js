@@ -64,6 +64,45 @@ export class QuadBuilder {
     }
   }
 
+  /** Triangle a-b-c (each [x, y, z]) facing along `normal`. */
+  tri(a, b, c, normal, hex) {
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const flip = (uy * vz - uz * vy) * normal[0] + (uz * vx - ux * vz) * normal[1] + (ux * vy - uy * vx) * normal[2] < 0;
+    this.color.set(hex);
+    const k = 1 + (this.rand() - 0.5) * this.jitter;
+    for (const p of flip ? [a, c, b] : [a, b, c]) {
+      this.pos.push(p[0], p[1], p[2]);
+      this.nor.push(normal[0], normal[1], normal[2]);
+      this.col.push(this.color.r * k, this.color.g * k, this.color.b * k);
+    }
+  }
+
+  /**
+   * Flat polygon at height y facing up, given as an outline of [x, z] points with optional holes.
+   * Triangulated with three's earcut (ShapeUtils), so concave outlines work too.
+   */
+  polygon(outline, holes, y, hex) {
+    const v2 = (p) => new THREE.Vector2(p[0], p[1]);
+    const contour = outline.map(v2), hs = holes.map((h) => h.map(v2));
+    const all = [...outline, ...holes.flat()];
+    for (const [i, j, k] of THREE.ShapeUtils.triangulateShape(contour, hs)) {
+      this.tri([all[i][0], y, all[i][1]], [all[j][0], y, all[j][1]], [all[k][0], y, all[k][1]], [0, 1, 0], hex);
+    }
+  }
+
+  /** Vertical wall along a closed outline from y0 to y1, facing away from (cx, cz). */
+  wall(outline, cx, cz, y0, y1, hex) {
+    for (let i = 0; i < outline.length; i++) {
+      const [x0, z0] = outline[i], [x1, z1] = outline[(i + 1) % outline.length];
+      const len = Math.hypot(x1 - x0, z1 - z0);
+      if (len < 1e-9) continue;
+      let nx = (z1 - z0) / len, nz = -(x1 - x0) / len;
+      if (nx * ((x0 + x1) / 2 - cx) + nz * ((z0 + z1) / 2 - cz) < 0) { nx = -nx; nz = -nz; }
+      this.quad([x0, y0, z0], [x1, y0, z1], [x1, y1, z1], [x0, y1, z0], [nx, 0, nz], hex);
+    }
+  }
+
   /** Horizontal rectangle at height y, facing up. */
   top(r, y, hex) {
     this.quad([r.minX, y, r.minZ], [r.minX, y, r.maxZ], [r.maxX, y, r.maxZ], [r.maxX, y, r.minZ], [0, 1, 0], hex);

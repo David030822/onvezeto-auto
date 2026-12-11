@@ -5,7 +5,7 @@
 // pieces tile the plane without overlapping, which keeps coplanar faces from flickering and is
 // what the overlap tests check.
 import * as THREE from 'three';
-import { DIMS, junctionRects, outerSidewalks, rngFor, SALT } from './city.js';
+import { DIMS, junctionRects, outerSidewalks, blockOutline, rngFor, SALT } from './city.js';
 import { QuadBuilder } from './geometry.js';
 
 export const COLORS = Object.freeze({
@@ -17,7 +17,10 @@ export const COLORS = Object.freeze({
   ground: 0x76955a,        // grass beyond the city
 });
 
-/** Sidewalk strips around a block: north and south full width, west and east between them. */
+/**
+ * Sidewalk strips around a block: north and south full width, west and east between them. These
+ * are the rectangles before the corners are rounded; the drawn sidewalk follows blockOutline().
+ */
 export function sidewalkRects(block) {
   const w = DIMS.sidewalk;
   const { minX, maxX, minZ, maxZ } = block;
@@ -44,9 +47,21 @@ export function buildRoadMesh(city, material) {
   for (const j of junctionRects(city)) q.top(j, 0, COLORS.junction);
 
   for (const b of city.blocks) {
-    for (const r of sidewalkRects(b)) q.top(r, k, COLORS.sidewalk);
-    q.top(lotRect(b), k, COLORS.lot);
-    q.sides(b, 0, k, COLORS.kerb);
+    const outline = blockOutline(b);
+    const lot = lotRect(b);
+    const hole = [[lot.minX, lot.minZ], [lot.maxX, lot.minZ], [lot.maxX, lot.maxZ], [lot.minX, lot.maxZ]];
+    q.polygon(outline, [hole], k, COLORS.sidewalk);
+    q.top(lot, k, COLORS.lot);
+    q.wall(outline, (b.minX + b.maxX) / 2, (b.minZ + b.maxZ) / 2, 0, k, COLORS.kerb);
+    // Fillets: the road between each rectangle corner and the rounded kerb, as a triangle fan.
+    const per = outline.length / 4;
+    const rectCorners = [[b.minX, b.minZ], [b.maxX, b.minZ], [b.maxX, b.maxZ], [b.minX, b.maxZ]];
+    rectCorners.forEach(([cx, cz], c) => {
+      for (let i = 0; i < per - 1; i++) {
+        const p0 = outline[c * per + i], p1 = outline[c * per + i + 1];
+        q.tri([cx, 0, cz], [p0[0], 0, p0[1]], [p1[0], 0, p1[1]], [0, 1, 0], COLORS.junction);
+      }
+    });
   }
   for (const r of outerSidewalks(city)) {
     q.top(r, k, COLORS.sidewalk);
