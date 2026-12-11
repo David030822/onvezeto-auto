@@ -1,9 +1,11 @@
 // Önvezető autó: a car drives itself through a procedurally generated city, seeing and steering
 // with small neural networks trained in the browser. This is the M0 skeleton: renderer, page
 // shell and the start-up phase machine, ported from the drone (reference/felderito-dron/src/
-// main.js), with a placeholder scene until the city arrives in M1.
+// main.js). The scene is the generated city (M1); #bench keeps the placeholder scene, whose known
+// geometry the M0 measurements were made on.
 import * as THREE from 'three';
 import { createPlaceholderWorld } from './world/placeholder.js';
+import { createCityWorld } from './world/city-world.js';
 import { runBench, showBench } from './bench/page.js';
 
 const $ = (id) => document.getElementById(id);
@@ -13,8 +15,10 @@ let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
   quick: QUICK,
-  orbitRadius: 18,                // placeholder camera: slow orbit around the box
-  orbitSpeed: 0.12,               // rad/s
+  // Overview camera: a slow orbit over the city until the free camera arrives (M1.6).
+  orbitRadius: 520,
+  orbitHeight: 300,
+  orbitSpeed: 0.05,               // rad/s
 };
 
 // ---------------------------------------------------------------------------
@@ -24,16 +28,16 @@ const canvas = $('view');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(60, 1, 0.5, 600);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.5, 2500);
 
 let world = null;
-function loadWorld(newSeed) {
+function loadWorld(newSeed, create = createCityWorld) {
   if (world) {
     scene.remove(world.group);
     world.group.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
   }
   seed = newSeed;
-  world = createPlaceholderWorld();
+  world = create(seed);
   scene.add(world.group);
   scene.background = world.background;
   scene.fog = world.fog;
@@ -65,14 +69,14 @@ function progress(title, detail, fraction) {
 // ---------------------------------------------------------------------------
 // Main loop (no allocation per frame)
 // ---------------------------------------------------------------------------
-const target = new THREE.Vector3(0, 1, 0);
+const target = new THREE.Vector3(0, 0, 0);
 let last = performance.now(), frames = 0, fpsT = last, angle = 0.6;
 function loop(now) {
   if (state.phase !== 'run') { requestAnimationFrame(loop); return; }   // paused while retraining
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   angle += CONFIG.orbitSpeed * dt;
-  camera.position.set(Math.cos(angle) * CONFIG.orbitRadius, 7, Math.sin(angle) * CONFIG.orbitRadius);
+  camera.position.set(Math.cos(angle) * CONFIG.orbitRadius, CONFIG.orbitHeight, Math.sin(angle) * CONFIG.orbitRadius);
   camera.lookAt(target);
   renderer.render(scene, camera);
   frames++;
@@ -87,10 +91,13 @@ function loop(now) {
 async function start() {
   resize();
   state.phase = 'world';
-  progress('Világ generálása', 'Helyőrző jelenet: talaj és egy doboz', 0.5);
+  progress('Világ generálása', 'Utcahálózat, kereszteződések, járdák', 0.5);
   await nextFrame();
   loadWorld(seed);
   state.seed = seed;
+  state.city = world.summary;
+  $('st-junctions').textContent = String(world.summary.intersections);
+  $('st-signals').textContent = String(world.summary.signals);
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
   $('loading').hidden = true;
@@ -101,7 +108,7 @@ async function start() {
 // #bench measures the layer library and the RGB-D camera instead of running the scene (issue #14).
 async function startBench() {
   resize();
-  loadWorld(seed);
+  loadWorld(seed, createPlaceholderWorld);
   state.phase = 'bench';
   state.bench = null;
   const ui = { progress };

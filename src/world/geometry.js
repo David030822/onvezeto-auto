@@ -1,0 +1,91 @@
+// Geometry helpers shared by the city's meshes. Everything is coloured per vertex and drawn with
+// one shared Lambert material, as in the drone: few materials means few draw calls.
+import * as THREE from 'three';
+
+/**
+ * Adds a per-vertex colour attribute (single colour with a little variation).
+ * Ported unchanged from the drone (reference/felderito-dron/src/world.js, paint()).
+ */
+export function paint(geometry, hex, jitter, rand) {
+  const g = geometry.index ? geometry.toNonIndexed() : geometry;
+  const n = g.attributes.position.count;
+  const colors = new Float32Array(n * 3);
+  const base = new THREE.Color(hex);
+  for (let i = 0; i < n; i += 3) {
+    const k = 1 + (rand() - 0.5) * jitter; // one shade per triangle (low-poly look)
+    for (let v = 0; v < 3 && i + v < n; v++) {
+      colors[(i + v) * 3] = base.r * k;
+      colors[(i + v) * 3 + 1] = base.g * k;
+      colors[(i + v) * 3 + 2] = base.b * k;
+    }
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  g.deleteAttribute('uv');
+  return g;
+}
+
+/** The one material for all vertex-coloured, sunlit geometry. */
+export function makeSolidMaterial() {
+  return new THREE.MeshLambertMaterial({ vertexColors: true });
+}
+
+/**
+ * Collects flat-shaded quads into one non-indexed geometry with normals and vertex colours. Used
+ * for the large, simple surfaces (roads, sidewalks, kerbs) where building THREE geometries piece
+ * by piece and merging them would cost thousands of small allocations.
+ */
+export class QuadBuilder {
+  constructor(rand, jitter = 0.04) {
+    this.rand = rand;
+    this.jitter = jitter;
+    this.pos = [];
+    this.nor = [];
+    this.col = [];
+    this.color = new THREE.Color();
+  }
+
+  /**
+   * Quad p0-p1-p2-p3 (each [x, y, z], going around the edge) facing along `normal`. The winding is
+   * fixed here, so callers only say which way the face looks.
+   */
+  quad(p0, p1, p2, p3, normal, hex) {
+    const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+    const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    const flip = cx * normal[0] + cy * normal[1] + cz * normal[2] < 0;
+    const [a, b, c, d] = flip ? [p0, p3, p2, p1] : [p0, p1, p2, p3];
+    this.color.set(hex);
+    // One shade per quad, the drone's low-poly look, but gentler: roads are large and flat.
+    const k = 1 + (this.rand() - 0.5) * this.jitter;
+    for (const p of [a, b, c, a, c, d]) {
+      this.pos.push(p[0], p[1], p[2]);
+      this.nor.push(normal[0], normal[1], normal[2]);
+      this.col.push(this.color.r * k, this.color.g * k, this.color.b * k);
+    }
+  }
+
+  /** Horizontal rectangle at height y, facing up. */
+  top(r, y, hex) {
+    this.quad([r.minX, y, r.minZ], [r.minX, y, r.maxZ], [r.maxX, y, r.maxZ], [r.maxX, y, r.minZ], [0, 1, 0], hex);
+  }
+
+  /** The four vertical sides of a rectangle from y0 to y1, facing outwards. */
+  sides(r, y0, y1, hex) {
+    const { minX, maxX, minZ, maxZ } = r;
+    this.quad([minX, y0, minZ], [maxX, y0, minZ], [maxX, y1, minZ], [minX, y1, minZ], [0, 0, -1], hex);
+    this.quad([minX, y0, maxZ], [maxX, y0, maxZ], [maxX, y1, maxZ], [minX, y1, maxZ], [0, 0, 1], hex);
+    this.quad([minX, y0, minZ], [minX, y0, maxZ], [minX, y1, maxZ], [minX, y1, minZ], [-1, 0, 0], hex);
+    this.quad([maxX, y0, minZ], [maxX, y0, maxZ], [maxX, y1, maxZ], [maxX, y1, minZ], [1, 0, 0], hex);
+  }
+
+  get triangles() { return this.pos.length / 9; }
+
+  build() {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.computeBoundingSphere();
+    return g;
+  }
+}
