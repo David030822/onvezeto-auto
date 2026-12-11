@@ -13,6 +13,7 @@ import { layoutGreenery, buildGreeneryMeshes, greenerySummary } from './greenery
 import { layoutMarkings, buildMarkingMesh, markingSummary } from './markings.js';
 
 const SKY = 0xbfdcf2;
+export const FOG_NEAR = 150, FOG_FAR = 800;
 
 export function createCityWorld(seed, { showLanes = false } = {}) {
   const city = generateCity(seed);
@@ -31,22 +32,30 @@ export function createCityWorld(seed, { showLanes = false } = {}) {
   group.add(houses.mesh);
   const trees = buildGreeneryMeshes(city, green, solid);
   for (const mesh of trees.meshes) group.add(mesh);
-  if (showLanes) group.add(buildLaneOverlay(lanes));
+  // The lane overlay is always built and only shown on request (#lanes, or the L key).
+  const laneOverlay = buildLaneOverlay(lanes);
+  laneOverlay.visible = showLanes;
+  group.add(laneOverlay);
 
-  // Light from the drone (createWorld()). Fog distances are a first guess for a 700 m city and
-  // are settled in M1.6: the fog is part of what the cameras see, so it is chosen once and kept.
+  // Light from the drone (createWorld()): sky-blue hemisphere light and a warm sun from the
+  // south-east, high enough that streets are lit between tall buildings.
+  //
+  // Fog is part of the colour image the networks see (CLAUDE.md), so these numbers are fixed here
+  // and shared by the main view and every sensor camera. The drone used 70–300 m on a 360 m
+  // island; here it starts at 150 m, beyond anything the car must recognise (25–30 m, PLAN.md §4)
+  // and beyond the sensors' 110 m range, and closes at 800 m so the far side of the city fades.
   group.add(new THREE.HemisphereLight(0xdcefff, 0x6b5d45, 1.15));
   const sun = new THREE.DirectionalLight(0xfff1d6, 2.1);
   sun.position.set(0.55, 1, 0.35);
   group.add(sun);
 
   return {
-    group, city, lanes, crossings: markings.crossings, buildings: built.buildings, parks: built.parks, objects: green.objects, seed,
+    group, city, lanes, laneOverlay, crossings: markings.crossings, buildings: built.buildings, parks: built.parks, objects: green.objects, seed,
     summary: {
       ...citySummary(city), ...laneSummary(lanes), ...markingSummary(markings), ...buildingSummary(built), ...greenerySummary(green),
       triangles: roads.triangles + paint.triangles + houses.triangles + trees.triangles,
     },
     background: new THREE.Color(SKY),
-    fog: new THREE.Fog(SKY, 250, 1400),
+    fog: new THREE.Fog(SKY, FOG_NEAR, FOG_FAR),
   };
 }

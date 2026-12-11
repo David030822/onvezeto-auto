@@ -7,6 +7,8 @@ import * as THREE from 'three';
 import { createPlaceholderWorld } from './world/placeholder.js';
 import { createCityWorld } from './world/city-world.js';
 import { runBench, showBench } from './bench/page.js';
+import { FreeCamera } from './ui/freecam.js';
+import { Minimap } from './ui/minimap.js';
 
 const $ = (id) => document.getElementById(id);
 const hash = location.hash || '';
@@ -16,10 +18,7 @@ let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
   quick: QUICK,
-  // Overview camera: a slow orbit over the city until the free camera arrives (M1.6).
-  orbitRadius: 520,
-  orbitHeight: 300,
-  orbitSpeed: 0.05,               // rad/s
+  minimapInterval: 100,           // ms between minimap redraws
 };
 
 // ---------------------------------------------------------------------------
@@ -29,7 +28,9 @@ const canvas = $('view');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(60, 1, 0.5, 2500);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.5, 1500);
+const freecam = new FreeCamera(camera, canvas);
+const minimap = new Minimap($('minimap'));
 
 let world = null;
 function loadWorld(newSeed, create = (sd) => createCityWorld(sd, { showLanes: LANES })) {
@@ -70,24 +71,24 @@ function progress(title, detail, fraction) {
 // ---------------------------------------------------------------------------
 // Main loop (no allocation per frame)
 // ---------------------------------------------------------------------------
-const target = new THREE.Vector3(0, 0, 0);
-let last = performance.now(), frames = 0, fpsT = last, angle = 0.6;
-// Tests and screenshots can pin the camera: window.__app.view([x, y, z], [tx, ty, tz]); view() frees it.
-let pinned = false;
-state.view = (pos, look) => {
-  pinned = Boolean(pos);
-  if (pinned) { camera.position.set(...pos); target.set(...look); camera.lookAt(target); } else target.set(0, 0, 0);
+let last = performance.now(), frames = 0, fpsT = last, mapT = 0;
+// Tests and screenshots place the camera: window.__app.view([x, y, z], [tx, ty, tz]).
+state.view = (pos, look) => freecam.lookFrom(...pos, ...look);
+state.camera = freecam.pose;                                // read by the browser test
+freecam.onKey = (k) => {
+  if (k === 'l' && world && world.laneOverlay) world.laneOverlay.visible = !world.laneOverlay.visible;
 };
 function loop(now) {
   if (state.phase !== 'run') { requestAnimationFrame(loop); return; }   // paused while retraining
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  if (!pinned) {
-    angle += CONFIG.orbitSpeed * dt;
-    camera.position.set(Math.cos(angle) * CONFIG.orbitRadius, CONFIG.orbitHeight, Math.sin(angle) * CONFIG.orbitRadius);
-    camera.lookAt(target);
-  }
+  freecam.update(dt);
   renderer.render(scene, camera);
+  if (now - mapT > CONFIG.minimapInterval) {
+    mapT = now;
+    const halfFov = Math.atan(Math.tan((camera.fov * Math.PI) / 360) * camera.aspect);
+    minimap.draw(freecam.pose.x, freecam.pose.z, freecam.pose.yaw, halfFov);
+  }
   frames++;
   if (now - fpsT > 1000) {
     state.fps = Math.round((frames * 1000) / (now - fpsT));
@@ -102,13 +103,20 @@ function loop(now) {
 async function start() {
   resize();
   state.phase = 'world';
-  progress('Világ generálása', 'Utcahálózat, kereszteződések, járdák', 0.5);
+  progress('Világ generálása', 'Utcák, sávok, épületek, parkok', 0.5);
   await nextFrame();
   loadWorld(seed);
   state.seed = seed;
   state.city = world.summary;
   $('st-junctions').textContent = String(world.summary.intersections);
   $('st-signals').textContent = String(world.summary.signals);
+  $('st-blocks').textContent = String(world.summary.blocks);
+  $('st-buildings').textContent = String(world.summary.buildings);
+  freecam.setBounds(world.city.bounds);
+  state.bounds = world.city.bounds;
+  // Start over the south edge of the city, looking north across it.
+  freecam.lookFrom(0, 160, world.city.bounds.maxZ + 40, 0, 0, 0);
+  minimap.setWorld(world);
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
   $('loading').hidden = true;
