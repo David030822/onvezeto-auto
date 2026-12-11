@@ -22,7 +22,10 @@ already exists.
   library, RGB-D camera, test harness with the import-boundary test, `#bench` page. Browser
   numbers from David's Mac are in `PLAN.md` §4; the proposed network sizes hold. Epic #1 is
   David's to close.
-- **Next: M1** (epic #2), the city. Create its sub-issues from the epic's planned list.
+- 2026-12-11: M1 sub-issues #23–#29 created; work items in PRs #30–#36, stacked in that order
+  (each targets the previous one's branch). Open: the `#fps` measurement on David's Mac for
+  `PLAN.md` §4, then epic #2 can close.
+- **Next after M1: M2** (epic #3), the car and the expert driver.
 - Epics: M0 #1, M1 #2, M2 #3, M3 #4, M4 #5, M5 #6, M6 #7, M7 #8.
 
 ## Rules
@@ -145,7 +148,11 @@ npm run build          # dist/index.html + dist/app.js, opens by double-click
 npm run dev            # watch and serve
 npm test               # Node unit tests
 npm run test:browser   # headless Chromium; first run: npx playwright install chromium
+npm run test:browser -- fps   # 20 s frame-rate run of the #fps page (numbers only mean something on a real GPU)
 ```
+
+Hash options: `#w123` seed, `#lanes` lane overlay (also the L key), `#bench` network and sensor
+benchmark, `#fps` 20 s frame-rate run at 1920 × 1080 (`#fps-quick`: 4 s).
 
 Use the dependency versions from `reference/felderito-dron/package.json` to start with.
 

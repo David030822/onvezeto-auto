@@ -79,7 +79,7 @@ function captureTimes(sensor, frames) {
   return { median: +ms[ms.length >> 1].toFixed(2), p90: +ms[Math.floor(ms.length * 0.9)].toFixed(2), mean: +mean.toFixed(2) };
 }
 
-function gpuName(renderer) {
+export function gpuName(renderer) {
   const gl = renderer.getContext();
   const ext = gl.getExtension('WEBGL_debug_renderer_info');
   return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);

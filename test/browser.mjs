@@ -6,6 +6,7 @@
 //
 //   npm run test:browser              build, then test over http and file://
 //   npm run test:browser -- bench     build, then run the #bench page and print its results
+//   npm run test:browser -- fps       build, then run the #fps page (20 s) and print its results
 //
 // Playwright needs a Chromium build that matches its version; on a fresh clone run
 // `npx playwright install chromium` once. CHROMIUM_PATH points it at another binary instead.
@@ -121,6 +122,22 @@ try {
     console.log('screenshot shot-lanes.png');
     await lanePage.close();
 
+    // The epic's five seeds (M1.7, #29): each generates and renders without errors.
+    for (const sd of [1, 2, 3, 4, 5]) {
+      const { page: p, app: a } = await open(`${base}#w${sd}`, `seed ${sd}`);
+      if (!a || a.seed !== sd || !(a.city && a.city.buildings > 0)) fail(`seed ${sd}: city not generated`);
+      else console.log(`seed ${sd}: ${a.city.intersections} intersections, ${a.city.buildings} buildings, ${a.city.streetTrees + a.city.parkTrees} trees, ${a.city.triangles} triangles`);
+      await p.screenshot({ path: `shot-w${sd}.png` });
+      await p.close();
+    }
+
+    // #fps-quick: the frame-rate page runs to the end and reports its numbers.
+    const { page: fpsPage, app: fpsApp } = await open(`${base}#fps-quick`, 'fps-quick');
+    const run = fpsApp && fpsApp.fpsRun;
+    if (!run || !(run.all.frames > 0 && run.drawCalls > 0 && run.capture.medianMs > 0)) fail('fps-quick: no result');
+    else console.log(`fps-quick (SwiftShader, not representative): ${run.all.medianFps} fps median, ${run.drawCalls} draw calls, ${run.triangles} triangles, capture ${run.capture.medianMs} ms`);
+    await fpsPage.close();
+
     const { page: filePage } = await open(pathToFileURL(join(DIST, 'index.html')).href, 'file://');
     await filePage.close();
 
@@ -140,8 +157,15 @@ try {
       console.log('screenshot shot-bench.png');
     } else fail(`bench: ended in phase ${app && app.phase}`);
     await page.close();
+  } else if (mode === 'fps') {
+    const { page, app } = await open(`${base}#fps`, 'fps');
+    if (app && app.phase === 'done') {
+      console.log(JSON.stringify(app.fpsRun, null, 2));
+      await page.screenshot({ path: 'shot-fps.png' });
+    } else fail(`fps: ended in phase ${app && app.phase}`);
+    await page.close();
   } else {
-    fail(`unknown mode "${mode}" (use run or bench)`);
+    fail(`unknown mode "${mode}" (use run, bench or fps)`);
   }
 } finally {
   await browser.close();
