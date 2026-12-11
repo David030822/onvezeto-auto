@@ -18,6 +18,7 @@ import { Vehicle, STEP, VEHICLE } from './sim/vehicle.js';
 import { ChaseCamera, CockpitCamera } from './ui/carcam.js';
 import { DriveKeys } from './ui/drive-keys.js';
 import { RoutePlanner, nextTurn } from './sim/route.js';
+import { ExpertDriver } from './sim/expert.js';
 import { buildRouteOverlay } from './ui/route-overlay.js';
 
 const $ = (id) => document.getElementById(id);
@@ -91,8 +92,9 @@ let last = performance.now(), frames = 0, fpsT = last, mapT = 0;
 const VIEWS = ['chase', 'cockpit', 'free'];
 const VIEW_NAMES = { chase: 'követő', cockpit: 'vezetőülés', free: 'szabad' };
 const HINTS = {
-  car: '↑/W: gáz · ↓/S: fék · ←/→ vagy A/D: kormány · C: nézet · L: sávok · másik város: #w123',
-  free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · L: sávok · másik város: #w123',
+  expert: 'Az autó magát vezeti · M: kézi vezetés · C: nézet · L: sávok · másik város: #w123',
+  manual: '↑/W: gáz · ↓/S: fék · ←/→ vagy A/D: kormány · M: önvezetés · C: nézet · L: sávok · másik város: #w123',
+  free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · L: sávok',
 };
 function setView(mode) {
   state.viewMode = mode;
@@ -109,7 +111,7 @@ function setView(mode) {
   // The sensor cameras of M4 sit at the same place and must not see the car either.
   car.group.visible = mode !== 'cockpit';
   $('st-view').textContent = VIEW_NAMES[mode];
-  $('hint').textContent = mode === 'free' ? HINTS.free : HINTS.car;
+  $('hint').textContent = mode === 'free' ? HINTS.free : HINTS[state.driver];
 }
 const lookDir = new THREE.Vector3();
 // Tests and screenshots place the camera: window.__app.view([x, y, z], [tx, ty, tz]) switches to
@@ -120,6 +122,7 @@ state.eye = camera.position;                                // where the active 
 freecam.onKey = (k) => {
   if (k === 'l' && world && world.laneOverlay) world.laneOverlay.visible = !world.laneOverlay.visible;
   if (k === 'c' && state.phase === 'run') setView(VIEWS[(VIEWS.indexOf(state.viewMode) + 1) % VIEWS.length]);
+  if (k === 'm' && state.phase === 'run') setDriver(state.driver === 'expert' ? 'manual' : 'expert');
 };
 
 // The car's motion runs in fixed 1/60 s steps whatever the frame rate (vehicle.js); the frame
@@ -129,7 +132,11 @@ function stepCar(dt) {
   simTime += dt;
   while (simTime >= STEP) {
     simTime -= STEP;
-    const ctl = state.viewMode === 'free' ? IDLE : driveKeys.update(vehicle.speed, VEHICLE);
+    let ctl;
+    if (state.driver === 'expert') {
+      ctl = expert.update(vehicle);
+      if (expert.route !== route) setRoute(expert.route);    // the next trip was joined on
+    } else ctl = state.viewMode === 'free' ? IDLE : driveKeys.update(vehicle.speed, VEHICLE);
     const before = vehicle.distance;
     vehicle.step(ctl);
     spin += (vehicle.distance - before) / CAR.wheelRadius;
@@ -138,6 +145,25 @@ function stepCar(dt) {
   car.setWheels(vehicle.steer, spin);
   const s = state.car;
   s.x = vehicle.x; s.z = vehicle.z; s.heading = vehicle.heading; s.speed = vehicle.speed; s.steer = vehicle.steer;
+  if (state.driver === 'expert') {
+    s.lateral = expert.lateral;
+    s.maxLateral = Math.max(s.maxLateral, Math.abs(expert.lateral));
+    s.trips = expert.trips;
+  }
+}
+
+// M toggles between the expert and driving by hand (M2.5). Back to the expert, it plans a new
+// trip from the lane nearest the car and pulls the car back onto it.
+const DRIVER_NAMES = { expert: 'szakértő', manual: 'kézi' };
+function setDriver(mode) {
+  state.driver = mode;
+  if (mode === 'expert') {
+    const near = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
+    expert.start(planner.next(near.lane, near.s));
+    setRoute(expert.route);
+  }
+  $('st-driver').textContent = DRIVER_NAMES[mode];
+  setView(state.viewMode);                                 // refreshes the hint line
 }
 const IDLE = { steer: 0, throttle: 0, brake: 0.3 };        // the car waits while you look around
 
@@ -156,6 +182,11 @@ function loop(now) {
     camera.getWorldDirection(lookDir);
     minimap.draw(camera.position.x, camera.position.z, Math.atan2(-lookDir.x, -lookDir.z), halfFov);
     $('st-speed').textContent = String(Math.round(vehicle.speed * 3.6));
+    // The sat-nav line: the only thing about the route the driving network will be told (M5).
+    if (state.driver === 'expert') {
+      nextTurn(route, expert.s, turnNow);
+      $('st-turn').textContent = turnNow.turn ? `${TURN_NAMES[turnNow.turn]} ${Math.round(turnNow.distance)} m` : '–';
+    } else $('st-turn').textContent = '–';
   }
   frames++;
   if (now - fpsT > 1000) {
@@ -196,7 +227,9 @@ async function start() {
 }
 // The car (M2). It starts on the road lane nearest the city centre and is driven by hand for now
 // (M2.3); the expert driver takes the wheel in M2.5.
-let car = null, planner = null, route = null, routeMesh = null;
+let car = null, planner = null, expert = null, route = null, routeMesh = null;
+const TURN_NAMES = { left: 'balra', right: 'jobbra', straight: 'egyenesen' };
+const turnNow = { turn: null, distance: Infinity };
 const vehicle = new Vehicle();
 
 function setRoute(r) {
@@ -222,11 +255,16 @@ function placeCar() {
   vehicle.speed = 0; vehicle.steer = 0; vehicle.distance = 0;
   car.setPose(p.x, p.z, p.heading);
   car.setWheels(0, 0);
-  state.car = { x: p.x, z: p.z, heading: p.heading, speed: 0, steer: 0 };
-  // The first trip: from where the car stands to a random destination (M2.4). The expert driver
-  // follows it from M2.5 on; until then #route only shows it.
+  state.car = { x: p.x, z: p.z, heading: p.heading, speed: 0, steer: 0, lateral: 0, maxLateral: 0, trips: 0 };
+  // The first trip: from where the car stands to a random destination (M2.4), driven by the
+  // expert (M2.5); each next trip is joined on before the current one ends.
   planner = new RoutePlanner(world.lanes, seed);
-  setRoute(planner.next(near.lane, near.s));
+  expert = new ExpertDriver(world.lanes, planner);
+  expert.start(planner.next(near.lane, near.s));
+  setRoute(expert.route);
+  state.driver = 'expert';
+  $('st-driver').textContent = DRIVER_NAMES.expert;
+  state.car.lateral = 0; state.car.maxLateral = 0; state.car.trips = 1;
 }
 
 // #bench measures the layer library and the RGB-D camera instead of running the scene (issue #14).

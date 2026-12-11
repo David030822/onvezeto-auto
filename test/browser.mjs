@@ -98,7 +98,7 @@ async function freeCameraChecks(page) {
 }
 
 // Car views (M2.3, #40): the page starts in the chase view; C cycles chase → cockpit → free. While
-// the car drives (↑ held), the chase camera stays 4–14 m from the car and the cockpit camera sits
+// the car drives (the expert, with ↑ held as well, which it ignores), the chase camera stays 4–14 m from the car and the cockpit camera sits
 // at the driver's eye, under 2.5 m from the rear axle. Distances are sampled for 5 s in each view.
 async function carViewChecks(page) {
   const read = () => page.evaluate(() => {
@@ -130,7 +130,17 @@ async function carViewChecks(page) {
   if (r.view !== 'chase') fail(`car views: C from free gave ${r.view}, expected chase`);
 
   const moved = Math.hypot(r.x - start.x, r.z - start.z);
-  if (!(moved > 5)) fail(`car views: the car moved only ${moved.toFixed(2)} m with ↑ held for 10 s`);
+  if (!(moved > 5)) fail(`car views: the car moved only ${moved.toFixed(2)} m in 10 s`);
+  // The expert (M2.5, #42) drives by default and stays on its route; M hands the wheel over.
+  const ex = await page.evaluate(() => ({ driver: window.__app.driver, ...window.__app.car }));
+  if (ex.driver !== 'expert') fail(`expert: page starts with driver ${ex.driver}`);
+  if (!(ex.maxLateral < 0.6)) fail(`expert: lateral error reached ${ex.maxLateral} m`);
+  await page.keyboard.press('m');
+  const manual = await page.evaluate(() => window.__app.driver);
+  await page.keyboard.press('m');
+  const back = await page.evaluate(() => window.__app.driver);
+  if (manual !== 'manual' || back !== 'expert') fail(`expert: M toggled to ${manual} then ${back}`);
+  console.log(`expert: lateral error max ${ex.maxLateral.toFixed(3)} m over the 10 s run, M toggles manual and back`);
   const range = (run) => [Math.min(...run.map((s) => s.d)), Math.max(...run.map((s) => s.d))];
   const [c0, c1] = range(chaseRun), [k0, k1] = range(cockpitRun);
   if (!(c0 >= 4 && c1 <= 14)) fail(`chase camera: distance to the car ${c0.toFixed(2)}–${c1.toFixed(2)} m, expected 4–14 m`);
