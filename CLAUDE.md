@@ -22,10 +22,13 @@ already exists.
   library, RGB-D camera, test harness with the import-boundary test, `#bench` page. Browser
   numbers from David's Mac are in `PLAN.md` §4; the proposed network sizes hold. Epic #1 is
   David's to close.
-- 2026-12-11: M1 sub-issues #23–#29 created; work items in PRs #30–#36, stacked in that order
-  (each targets the previous one's branch). Open: the `#fps` measurement on David's Mac for
-  `PLAN.md` §4, then epic #2 can close.
-- **Next after M1: M2** (epic #3), the car and the expert driver.
+- 2026-12-11: **M1 work items done** (#23–#29, PRs #30–#36 merged): seeded street grid with
+  avenues and a ring road, lane graph (strongly connected, tested on five seeds), markings,
+  buildings from district noise, parks, street trees and lamps, free camera and minimap. City
+  frame rate on David's Mac in `PLAN.md` §4: 120 fps at 1080p (display limit), 8 draw calls,
+  RGB-D capture 2.0 ms in the city. Epic #2 is David's to close.
+- **Next: M2** (epic #3), the car and the expert driver. Create its sub-issues from the epic's
+  planned list.
 - Epics: M0 #1, M1 #2, M2 #3, M3 #4, M4 #5, M5 #6, M6 #7, M7 #8.
 
 ## Rules
@@ -161,7 +164,7 @@ Use the dependency versions from `reference/felderito-dron/package.json` to star
 Measured in Chrome on David's MacBook Pro (M1 Pro) with the `#bench` page: the perception
 network does about 3,100 forward passes and 2,700 training samples per second in one worker
 (97 ms for 300 windows), the driving network 0.24 ms per step, an RGB-D capture at 256 × 160
-about 1 ms. Targets: first-load learning in 1–3 minutes, 60 fps in the main view, sensors and
+about 1 ms (2.0 ms in the city). The city renders at 120 fps at 1080p in 8 draw calls. Targets: first-load learning in 1–3 minutes, 60 fps in the main view, sensors and
 perception at 8–10 Hz, inference in Web Workers. Details in `PLAN.md` §4; re-run `#bench` after
 changing a network or the layer library.
 
