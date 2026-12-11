@@ -13,6 +13,8 @@ import { gpuName } from './page.js';
 export const FPS_WIDTH = 1920, FPS_HEIGHT = 1080;
 
 function stats(ms) {
+  // A slow machine (software GPU on CI) can spend a whole short phase on one long frame.
+  if (!ms.length) return { frames: 0, medianFps: null, p5Fps: null, medianMs: null, p95Ms: null, worstMs: null };
   const s = [...ms].sort((a, b) => a - b);
   const q = (f) => s[Math.min(s.length - 1, Math.floor(s.length * f))];
   const fps = (t) => +(1000 / t).toFixed(1);
@@ -99,7 +101,7 @@ export async function runFps({ renderer, scene, camera, world, seconds, ui, next
 }
 
 export function showFps(r, root) {
-  const fmt = (n) => Number(n).toLocaleString('hu-HU');
+  const fmt = (n) => (n === null ? '–' : Number(n).toLocaleString('hu-HU'));
   const row = (name, s) => `<tr><th>${name}</th><td>${fmt(s.medianFps)}</td><td>${fmt(s.p5Fps)}</td><td>${fmt(s.medianMs)}</td><td>${fmt(s.p95Ms)}</td></tr>`;
   root.innerHTML = `
     <h1>Képkocka-mérés</h1>
