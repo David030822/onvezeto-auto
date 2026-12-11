@@ -8,6 +8,7 @@ import { makeSolidMaterial } from './geometry.js';
 import { buildRoadMesh } from './roads.js';
 import { buildLaneGraph, laneSummary } from './lanes.js';
 import { buildLaneOverlay } from './lane-debug.js';
+import { layoutBuildings, buildBuildingMesh, buildingSummary } from './buildings.js';
 import { layoutMarkings, buildMarkingMesh, markingSummary } from './markings.js';
 
 const SKY = 0xbfdcf2;
@@ -16,13 +17,16 @@ export function createCityWorld(seed, { showLanes = false } = {}) {
   const city = generateCity(seed);
   const lanes = buildLaneGraph(city);
   const markings = layoutMarkings(city);
+  const built = layoutBuildings(city);
   const group = new THREE.Group();
   const solid = makeSolidMaterial();
 
-  const roads = buildRoadMesh(city, solid);
+  const roads = buildRoadMesh(city, solid, { parks: built.parks });
   group.add(roads.mesh);
   const paint = buildMarkingMesh(city, markings);
   group.add(paint.mesh);
+  const houses = buildBuildingMesh(city, built, solid);
+  group.add(houses.mesh);
   if (showLanes) group.add(buildLaneOverlay(lanes));
 
   // Light from the drone (createWorld()). Fog distances are a first guess for a 700 m city and
@@ -33,10 +37,10 @@ export function createCityWorld(seed, { showLanes = false } = {}) {
   group.add(sun);
 
   return {
-    group, city, lanes, crossings: markings.crossings, seed,
+    group, city, lanes, crossings: markings.crossings, buildings: built.buildings, parks: built.parks, seed,
     summary: {
-      ...citySummary(city), ...laneSummary(lanes), ...markingSummary(markings),
-      triangles: roads.triangles + paint.triangles,
+      ...citySummary(city), ...laneSummary(lanes), ...markingSummary(markings), ...buildingSummary(built),
+      triangles: roads.triangles + paint.triangles + houses.triangles,
     },
     background: new THREE.Color(SKY),
     fog: new THREE.Fog(SKY, 250, 1400),
