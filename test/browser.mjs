@@ -68,6 +68,34 @@ async function open(url, label) {
   return { page, app };
 }
 
+// The free camera (M1.6, #28) is driven with real key presses: it must move where it looks, never
+// go underground and never leave the city. Software rendering runs at a few frames per second and
+// each frame advances at most 0.1 s, so the presses are long and the camera starts near the limits.
+async function freeCameraChecks(page) {
+  const cam = () => page.evaluate(() => ({ ...window.__app.camera, bounds: window.__app.bounds }));
+  const hold = async (keys, ms) => {
+    for (const k of keys) await page.keyboard.down(k);
+    await page.waitForTimeout(ms);
+    for (const k of keys) await page.keyboard.up(k);
+  };
+  // Forward: placed at the centre looking north (-z), W must decrease z.
+  await page.evaluate(() => window.__app.view([0, 20, 0], [0, 20, -100]));
+  await hold(['w'], 1500);
+  let c = await cam();
+  if (!(c.z < -1)) fail(`free camera: W did not move forward (z = ${c.z})`);
+  // Down: from 6 m, Q held for a long time must stop at the minimum height.
+  await page.evaluate(() => window.__app.view([0, 6, 0], [0, 6, -100]));
+  await hold(['q', 'Shift'], 3000);
+  c = await cam();
+  if (!(c.y >= 1.7 - 1e-6 && c.y < 3)) fail(`free camera: height ${c.y} after holding Q (expected the 1.7 m floor)`);
+  // Edge: near the east edge looking east, W with Shift must stop at the margin beyond the city.
+  await page.evaluate((b) => window.__app.view([b.maxX - 10, 30, 0], [b.maxX + 100, 30, 0]), c.bounds);
+  await hold(['w', 'Shift'], 3000);
+  c = await cam();
+  if (!(c.x > c.bounds.maxX && c.x <= c.bounds.maxX + 60 + 1e-6)) fail(`free camera: x = ${c.x} after flying east (city ends at ${c.bounds.maxX})`);
+  console.log(`free camera: forward, floor and edge checks done (stopped at x = ${c.x.toFixed(1)}, edge ${c.bounds.maxX.toFixed(1)})`);
+}
+
 try {
   if (mode === 'run') {
     const { page } = await open(base, 'http');
@@ -81,6 +109,7 @@ try {
     if (!rendered) fail('http: no frames rendered within 30 s');
     await page.screenshot({ path: 'shot-run.png' });
     console.log('screenshot shot-run.png');
+    await freeCameraChecks(page);
     await page.close();
 
     // #lanes draws the lane graph; look down on the avenue crossing of the default seed (87.5, 116.5).
