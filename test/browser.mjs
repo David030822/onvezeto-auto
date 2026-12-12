@@ -149,6 +149,22 @@ async function carViewChecks(page) {
   console.log(`car views: chase ${c0.toFixed(2)}–${c1.toFixed(2)} m, cockpit ${k0.toFixed(2)}–${k1.toFixed(2)} m, car moved ${moved.toFixed(1)} m, top speed ${(top * 3.6).toFixed(1)} km/h; screenshots shot-chase.png, shot-cockpit.png`);
 }
 
+// Traffic (M3.2, #51): 30 cars drive, nobody runs a red light, and the screenshot shows them.
+async function trafficChecks(page) {
+  const read = () => page.evaluate(() => ({ ...window.__app.traffic, t: window.__app.lights.t, dc: window.__app.drawCalls }));
+  const a = await read();
+  if (!(a.cars === 30)) fail(`traffic: ${a.cars} cars, expected 30`);
+  await page.waitForTimeout(4000);
+  const b = await read();
+  if (!(b.distance > a.distance + 10)) fail(`traffic: cars covered only ${(b.distance - a.distance).toFixed(1)} m`);
+  if (b.redRuns !== 0) fail(`traffic: ${b.redRuns} red-light runs`);
+  // A view along a busy street: from above the ego car, looking ahead.
+  await page.evaluate(() => { const c = window.__app.car; window.__app.view([c.x - Math.cos(c.heading) * 40, 30, c.z - Math.sin(c.heading) * 40], [c.x + Math.cos(c.heading) * 30, 0, c.z + Math.sin(c.heading) * 30]); });
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: 'shot-traffic.png' });
+  console.log(`traffic: ${b.cars} cars, ${b.moving} moving, ${(b.distance / 1000).toFixed(2)} km driven by ${b.t.toFixed(1)} simulated s, ${b.redRuns} red-light runs, ${b.dc} draw calls; screenshot shot-traffic.png`);
+}
+
 try {
   if (mode === 'run') {
     const { page } = await open(base, 'http');
@@ -163,6 +179,7 @@ try {
     await page.screenshot({ path: 'shot-run.png' });
     console.log('screenshot shot-run.png');
     await carViewChecks(page);
+    await trafficChecks(page);
     await freeCameraChecks(page);
     await page.close();
 

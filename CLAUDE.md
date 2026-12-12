@@ -161,7 +161,7 @@ npm run sim            # expert driver fast-forwarded: 10 simulated minutes on s
                        # (npm run sim -- 60 7 = 60 s on seed 7)
 ```
 
-Hash options: `#w123` seed, `#lanes` lane overlay (also the L key), `#route` planned route overlay, `#lights` signal states on the minimap, `#bench` network and sensor
+Hash options: `#w123` seed, `#lanes` lane overlay (also the L key), `#route` planned route overlay, `#lights` signal states on the minimap, `#cars12` number of other cars (default 30, `#cars0` none), `#bench` network and sensor
 benchmark, `#fps` 20 s frame-rate run at 1920 × 1080 (`#fps-quick`: 4 s).
 
 Use the dependency versions from `reference/felderito-dron/package.json` to start with.
