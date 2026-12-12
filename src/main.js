@@ -147,15 +147,18 @@ function stepCar(dt) {
   while (simTime >= STEP) {
     simTime -= STEP;
     simClock += STEP;
-    let ctl;
-    if (state.driver === 'expert') {
-      ctl = expert.update(vehicle);
-      if (expert.route !== route) setRoute(expert.route);    // the next trip was joined on
-    } else ctl = state.viewMode === 'free' ? IDLE : driveKeys.update(vehicle.speed, VEHICLE);
     const before = vehicle.distance;
-    vehicle.step(ctl);
+    if (state.driver === 'expert' && traffic) {
+      // In traffic the expert steers and the traffic model sets its speed (M3.6).
+      traffic.step(simClock);
+    } else {
+      const ctl = state.driver === 'expert' ? expert.update(vehicle)
+        : state.viewMode === 'free' ? IDLE : driveKeys.update(vehicle.speed, VEHICLE);
+      vehicle.step(ctl);
+      if (traffic) traffic.step(simClock);
+    }
+    if (state.driver === 'expert' && expert.route !== route) setRoute(expert.route);   // the next trip was joined on
     spin += (vehicle.distance - before) / CAR.wheelRadius;
-    if (traffic) traffic.step(simClock);
     if (people) people.step(simClock, carRecords);
     if (referee) referee.check(simClock);
   }
@@ -182,6 +185,7 @@ function setDriver(mode) {
     expert.start(planner.next(near.lane, near.s));
     setRoute(expert.route);
   }
+  if (traffic) traffic.setEgoDriven(mode === 'expert');
   $('st-driver').textContent = DRIVER_NAMES[mode];
   setView(state.viewMode);                                 // refreshes the hint line
 }
@@ -273,12 +277,15 @@ function placeSignals() {
   if (LIGHTS) minimap.setLights(lights, world);
 }
 
-// Other cars (M3.2): driven by the simulator; the ego car takes part as an obstacle and a
-// junction user, driven by its own expert (it learns to wait for them in M3.6).
+// Other cars (M3.2): driven by the simulator. The ego car is one of them: its expert steers, and
+// in expert mode its speed comes from the same IDM, lights, junction slots and zebras (M3.6).
 let traffic = null, trafficMesh = null;
 function placeTraffic() {
   // Parked cars (M3.3) share the traffic's instanced meshes; they are laid out with the city.
-  if (CARS) traffic = new Traffic(world.lanes, lights, seed, { count: CARS, ego: { vehicle, expert }, log: events });
+  if (CARS) {
+    traffic = new Traffic(world.lanes, lights, seed, { count: CARS, ego: { vehicle, expert }, log: events });
+    traffic.setEgoDriven(state.driver === 'expert');
+  }
   const moving = traffic ? traffic.objects.length : 0;
   trafficMesh = new TrafficMesh(makeSolidMaterial(), rngFor(seed, SALT.traffic), moving + world.parked.length);
   for (const m of trafficMesh.meshes) world.group.add(m);
@@ -295,7 +302,7 @@ function placeTraffic() {
 function placeReferee() {
   referee = new CollisionMonitor(events);
   referee.track(vehicle, 'car', 'ego');
-  if (traffic) for (const a of traffic.agents) if (!a.external) referee.track(a.vehicle, 'car', `car ${a.id}`);
+  if (traffic) for (const a of traffic.agents) if (!a.ego) referee.track(a.vehicle, 'car', `car ${a.id}`);
   world.parked.forEach((r, i) => referee.track(r, 'car', `parked ${i}`, true));
   if (people) for (const p of people.people) referee.track(p.record, 'person', `person ${p.id}`);
   state.events = events;
@@ -314,7 +321,8 @@ function placePeople() {
   people = new Pedestrians(world.city, world.crossings, lights, seed, { count: PEOPLE });
   peopleMesh = new PedestrianMesh(makeSolidMaterial(), rngFor(seed, SALT.people), people.people.length);
   for (const m of peopleMesh.meshes) world.group.add(m);
-  carRecords = (traffic ? traffic.objects : []).concat([state.car]);
+  carRecords = traffic ? traffic.objects.concat([traffic.ego.record]) : [state.car];
+  if (traffic) traffic.setPeople(people);
   peopleMesh.update(people.people);
   $('st-people').textContent = String(people.people.length);
   state.people = { count: people.people.length, redStarts: 0 };

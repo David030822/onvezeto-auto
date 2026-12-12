@@ -129,8 +129,15 @@ async function carViewChecks(page) {
   r = await read();
   if (r.view !== 'chase') fail(`car views: C from free gave ${r.view}, expected chase`);
 
-  const moved = Math.hypot(r.x - start.x, r.z - start.z);
-  if (!(moved > 5)) fail(`car views: the car moved only ${moved.toFixed(2)} m in 10 s`);
+  // Since M3.6 the expert waits for lights and traffic, and a slow software renderer runs few
+  // simulation steps per second, so give it up to a minute more to get going.
+  let moved = Math.hypot(r.x - start.x, r.z - start.z);
+  if (!(moved > 5)) {
+    await page.waitForFunction(([x, z]) => Math.hypot(window.__app.car.x - x, window.__app.car.z - z) > 5, [start.x, start.z], { timeout: 60000 }).catch(() => {});
+    r = await read();
+    moved = Math.hypot(r.x - start.x, r.z - start.z);
+  }
+  if (!(moved > 5)) fail(`car views: the car moved only ${moved.toFixed(2)} m`);
   // The expert (M2.5, #42) drives by default and stays on its route; M hands the wheel over.
   const ex = await page.evaluate(() => ({ driver: window.__app.driver, ...window.__app.car }));
   if (ex.driver !== 'expert') fail(`expert: page starts with driver ${ex.driver}`);
@@ -169,14 +176,14 @@ async function trafficChecks(page) {
   if (!(ppl && ppl.count === 50 && ppl.walking > 0)) fail(`people: ${JSON.stringify(ppl)}`);
   else if (ppl.redStarts !== 0) fail(`people: ${ppl.redStarts} started crossing on red`);
   else console.log(`people: ${ppl.count} pedestrians, ${ppl.walking} walking, ${ppl.onZebra} on zebras, ${ppl.redStarts} red starts`);
-  // Event log (M3.5): counts on the panel match window.__app.events; the other cars run no reds.
+  // Event log (M3.5): counts on the panel match window.__app.events.
   const ev = await page.evaluate(() => ({ counts: window.__app.events.counts, list: window.__app.events.list,
     panel: document.getElementById('st-events').textContent }));
   const c = ev.counts;
   if (!(c && ev.panel === `${c.collision} / ${c.red} / ${c.nearMiss}`)) fail(`events: panel "${ev.panel}" vs ${JSON.stringify(c)}`);
-  const otherReds = ev.list.filter((e) => e.type === 'red' && !e.agents.includes('ego')).length;
-  if (otherReds) fail(`events: ${otherReds} red-light runs by other cars`);
-  console.log(`events: ${JSON.stringify(c)} (the ego car does not yet react to traffic; M3.6)`);
+  // Since M3.6 the ego car drives in the traffic too: nobody collides or runs a red.
+  if (c.collision || c.red) fail(`events: ${JSON.stringify(ev.list.filter((e) => e.type !== 'nearMiss'))}`);
+  console.log(`events: ${JSON.stringify(c)}`);
   console.log(`traffic: ${b.cars} cars, ${b.moving} moving, ${(b.distance / 1000).toFixed(2)} km driven by ${b.t.toFixed(1)} simulated s, ${b.redRuns} red-light runs, ${b.dc} draw calls; screenshot shot-traffic.png`);
 }
 

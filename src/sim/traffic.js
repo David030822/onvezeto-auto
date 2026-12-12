@@ -32,6 +32,9 @@ export const TRAFFIC = Object.freeze({
   exitRoom: 8,         // m of free lane needed beyond a junction before entering it
   holdTimeout: 10,     // s: a slot not used within this time is given back
   spawnGap: 15,        // m between cars when they are placed
+  leftYield: 2,        // s added to a left turner's arrival time, so oncoming cars go first
+  zebraGap: 1.5,       // m left between the front bumper and a zebra with someone on it
+  zebraLook: 40,       // m along the route searched for zebras
 });
 
 const FRONT = CAR.length - CAR.rearOverhang;   // rear axle to front bumper
@@ -108,15 +111,22 @@ export class Traffic {
     this.redRuns = 0;
     this.agents = [];
     this.objects = [];
-    if (ego) this.agents.push(this.makeAgent(0, ego.vehicle, ego.expert, true));
+    // The ego car is agent 0. It starts external (driven elsewhere); setEgoDriven(true) hands it
+    // to the same IDM, lights, slots and zebras as everyone else (M3.6).
+    this.ego = ego ? this.makeAgent(0, ego.vehicle, ego.expert, true, true) : null;
+    if (ego) this.agents.push(this.ego);
+    this.zebras = graph.lanes.map(() => null);                    // lane → [{s0, s1, ci}] (setPeople)
+    this.busy = new Uint8Array(0);                                 // crossing → someone on it
+    this.people = null;
     this.spawn(count, seed, ego);
   }
 
-  makeAgent(id, vehicle, expert, external = false) {
+  makeAgent(id, vehicle, expert, external = false, ego = false) {
     const record = { cls: 'car', id, x: vehicle.x, y: 0, z: vehicle.z, h: CAR.height, r: CAR.length / 2, rot: 0,
       heading: vehicle.heading, speed: 0, length: CAR.length, width: CAR.width, color: 0 };
-    return { id, vehicle, expert, external, laneIdx: 0, routeRef: expert.route, lane: -1, laneS: 0,
+    return { id, vehicle, expert, external, ego, laneIdx: 0, routeRef: expert.route, lane: -1, laneS: 0,
       hold: -1, heldFor: 0, stopped: 0, maxStopped: 0, minGap: Infinity, spin: 0, front: 0, record,
+      stopAt: Infinity, zebraAt: Infinity, redRuns: 0,
       controls: { steer: 0, throttle: 0, brake: 0 } };
   }
 
@@ -143,7 +153,7 @@ export class Traffic {
       a.record.color = COLORS[Math.floor(own() * COLORS.length)];
       this.agents.push(a);
     }
-    this.objects = this.agents.filter((a) => !a.external).map((a) => a.record);
+    this.objects = this.agents.filter((a) => !a.ego).map((a) => a.record);
   }
 
   /** Brings an agent's lane, distance along it and front-bumper route distance up to date. */
@@ -225,7 +235,73 @@ export class Traffic {
     const exit = this.graph.lanes[conn].next[0];
     const list = this.occ[exit];
     for (let i = 0; i < list.length; i += 2) if (list[i] !== a && list[i + 1] - BACK < this.o.exitRoom) return false;
+    // …and nobody on the zebra just beyond it, or the car would stop inside the junction.
+    const zs = this.zebras[exit];
+    if (zs) for (const z of zs) if (z.s0 < this.o.exitRoom && this.busy[z.ci]) return false;
     return true;
+  }
+
+  /** Lets the traffic drive the ego car (the expert's mode), or hands it back (manual driving). */
+  setEgoDriven(on) {
+    if (!this.ego) return;
+    this.ego.external = !on;
+    this.ego.front = 0;
+  }
+
+  /**
+   * Pedestrians for the cars to yield to (M3.6). Each zebra is found on the road lanes that run
+   * through it; a car stops before a zebra while anyone is on it, and does not enter a junction
+   * whose exit zebra is in use.
+   * @param {import('./pedestrians.js').Pedestrians} people
+   */
+  setPeople(people) {
+    this.people = people;
+    const list = [], index = new Map();
+    this.edgeCrossing = new Int32Array(people.net.edges.length).fill(-1);
+    people.net.edges.forEach((E, i) => {
+      if (!E.crossing) return;
+      if (!index.has(E.crossing)) { index.set(E.crossing, list.length); list.push(E.crossing); }
+      this.edgeCrossing[i] = index.get(E.crossing);
+    });
+    this.crossings = list;
+    this.busy = new Uint8Array(list.length);
+    this.zebras = this.graph.lanes.map(() => null);
+    for (const lane of this.graph.lanes) {
+      if (lane.kind !== 'road') continue;
+      const [x0, z0] = lane.points[0], h = lane.heading0, c = Math.cos(h), sn = Math.sin(h);
+      list.forEach((cr, ci) => {
+        // The lane must run across the zebra: along z for a zebra walked along x, and vice versa.
+        if (cr.axis === 'x' ? Math.abs(c) > 0.1 : Math.abs(sn) > 0.1) return;
+        const dx = cr.x - x0, dz = cr.z - z0, along = dx * c + dz * sn, across = -dx * sn + dz * c;
+        if (Math.abs(across) > cr.length / 2 || along < -cr.width || along > lane.length + cr.width) return;
+        (this.zebras[lane.id] || (this.zebras[lane.id] = [])).push({ s0: along - cr.width / 2, s1: along + cr.width / 2, ci });
+      });
+    }
+    for (const zs of this.zebras) if (zs) zs.sort((p, q) => p.s0 - q.s0);   // nearest first
+  }
+
+  /** Marks the zebras that have someone on them this step. */
+  fillZebras() {
+    if (!this.people) return;
+    this.busy.fill(0);
+    for (const p of this.people.people) if (p.crossing) this.busy[this.edgeCrossing[p.edge]] = 1;
+  }
+
+  /** Route distance from a's front bumper to the nearest zebra ahead with someone on it, or Infinity. */
+  zebraAhead(a) {
+    if (!this.people) return Infinity;
+    const r = a.routeRef, front = a.expert.s + FRONT;
+    for (let k = a.laneIdx; k < r.lanes.length; k++) {
+      if (r.offsets[k] - front > this.o.zebraLook) break;
+      const zs = this.zebras[r.lanes[k]];
+      if (!zs) continue;
+      for (const z of zs) {
+        const to = r.offsets[k] + z.s0 - front;
+        if (to < 0) continue;                       // already on it: carry on across
+        if (this.busy[z.ci]) return to;
+      }
+    }
+    return Infinity;
   }
 
   release(a) {
@@ -239,8 +315,13 @@ export class Traffic {
    */
   step(t, dt = STEP) {
     const o = this.o, lead = this._lead || (this._lead = { gap: 0, speed: 0 });
+    this.fillZebras();
     for (const a of this.agents) {
       this.locate(a);
+      if (a.ego) {
+        const rec = a.record, car = a.vehicle;
+        rec.x = car.x; rec.z = car.z; rec.heading = car.heading; rec.rot = -car.heading; rec.speed = car.speed;
+      }
       if (a.external) {
         // The ego car moved before this step: check the stop lines its front bumper passed.
         const front = a.expert.s + FRONT;
@@ -286,6 +367,7 @@ export class Traffic {
       if (toLine > Math.max(o.requestMin, v * o.requestTime)) continue;
       a.stopAt = toLine;                            // until a slot is granted
       a.eta = Math.max(0, toLine) / Math.max(v, 0.5);
+      if (this.graph.lanes[conn].turn === 'left') a.eta += o.leftYield;     // oncoming traffic first
       a.want = conn;
       req.push(a);
     }
@@ -316,6 +398,8 @@ export class Traffic {
       if (a.stopAt !== Infinity) {
         acc = Math.min(acc, idmAccel(v, v0, a.stopAt - o.stopLineGap + IDM.gap, v));
       }
+      a.zebraAt = this.zebraAhead(a);
+      if (a.zebraAt !== Infinity) acc = Math.min(acc, idmAccel(v, v0, a.zebraAt - o.zebraGap + IDM.gap, v));
       const c = a.controls;
       c.steer = ex.controls.steer;
       if (acc >= 0) {
@@ -328,6 +412,7 @@ export class Traffic {
       a.spin += (car.distance - before) / CAR.wheelRadius;
       // Red-light check on the line this car is approaching: its front bumper crossing on red.
       this.checkLine(a, frontBefore, frontBefore + (car.distance - before), t);
+      a.front = ex.s + FRONT;
       a.stopped = car.speed < 0.1 ? a.stopped + dt : 0;
       if (a.stopped > a.maxStopped) a.maxStopped = a.stopped;
       const rec = a.record;
@@ -343,11 +428,11 @@ export class Traffic {
       if (lane.stopS === null || lane.kind !== 'road') continue;
       const line = r.offsets[k] + lane.stopS;
       if (s0 < line && s1 >= line && this.lights.signalState(lane.id, t) === 'red') {
-        if (!a.external) this.redRuns++;
+        if (a.ego) a.redRuns++; else this.redRuns++;
         if (this.log) {
           const car = a.vehicle;
           const x = car.x + FRONT * Math.cos(car.heading), z = car.z + FRONT * Math.sin(car.heading);
-          this.log.add('red', t, [a.external ? 'ego' : `car ${a.id}`], x, z, { lane: lane.id });
+          this.log.add('red', t, [a.ego ? 'ego' : `car ${a.id}`], x, z, { lane: lane.id });
         }
       }
     }
@@ -357,7 +442,7 @@ export class Traffic {
   stats() {
     let moving = 0, maxStopped = 0, minGap = Infinity, distance = 0;
     for (const a of this.agents) {
-      if (a.external) continue;
+      if (a.ego) continue;
       if (a.vehicle.speed > 0.1) moving++;
       maxStopped = Math.max(maxStopped, a.maxStopped);
       minGap = Math.min(minGap, a.minGap);

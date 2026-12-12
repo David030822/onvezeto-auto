@@ -7,11 +7,13 @@
 // A walker picks a random destination on the network, takes the shortest way there, and picks
 // another when it arrives. At a signalised zebra it starts only on the walk light, and only if it
 // can be over before the crossing traffic gets green; at a plain zebra it waits for a gap in the
-// traffic. Nobody steps onto the road anywhere else.
+// traffic. Either way it waits while a car stands on the zebra, and at a signalised one also while
+// a turning car is about to cross it (M3.6). Nobody steps onto the road anywhere else.
 import { mulberry32 } from '../noise.js';
 import { DIMS, rngFor, SALT } from '../world/city.js';
 import { gait, stepLength, phaseStep, LEG } from './walk.js';
 import { STEP } from './vehicle.js';
+import { carCorners, overlaps } from './obb.js';
 
 export const WALK = Object.freeze({
   inset: 2.9,          // m from the kerb to the walking line
@@ -19,7 +21,20 @@ export const WALK = Object.freeze({
   gapTime: 3,          // s of margin a person wants before a car reaches a plain zebra
   look: 40,            // m along the road a person looks for cars
   clearMargin: 2,      // s a person wants left before the crossing traffic's green
+  turnGap: 2,          // s: at a signalised zebra on walk, a moving car closer than this goes first
+  carClear: 0.5,       // m kept between a standing car and the zebra
 });
+
+const _car = new Float64Array(8), _zebra = new Float64Array(8);
+
+/** Corners of a zebra's rectangle, grown by `pad`, in the order obb.js expects. */
+function zebraCorners(c, pad, out) {
+  const hl = c.length / 2 + pad, hw = c.width / 2 + pad;
+  const ax = c.axis === 'x' ? hl : hw, az = c.axis === 'x' ? hw : hl;
+  out[0] = c.x - ax; out[1] = c.z - az; out[2] = c.x + ax; out[3] = c.z - az;
+  out[4] = c.x + ax; out[5] = c.z + az; out[6] = c.x - ax; out[7] = c.z + az;
+  return out;
+}
 
 /**
  * Builds the walkway graph: { nodes: {x, z}[], edges: {a, b, length, crossing|null}[], adj: [edgeId][] }.
@@ -120,7 +135,7 @@ export class Pedestrians {
         id: k, rand: own, speed: opts.speed[0] + (opts.speed[1] - opts.speed[0]) * own(),
         scale: 0.92 + 0.16 * own(), phase: own(),
         from: E.a, to: E.b, edge: e, along: own() * E.length, path: [], waiting: 0,
-        x: 0, z: 0, heading: 0, moving: 0, onZebra: false,
+        x: 0, z: 0, heading: 0, moving: 0, onZebra: false, crossing: false,
         pose: { pelvisY: LEG, hip: [0, 0], knee: [0, 0], shoulder: [0, 0], elbow: [0, 0], stance: 0 },
         colors: [own(), own(), own()],
       };
@@ -138,7 +153,13 @@ export class Pedestrians {
     const f = E.length > 0 ? p.along / E.length : 0;
     p.x = A.x + (B.x - A.x) * f; p.z = A.z + (B.z - A.z) * f;
     p.heading = Math.atan2(B.z - A.z, B.x - A.x);
-    p.onZebra = !!E.crossing;
+    // On the road part of the zebra (not the sidewalk at either end of the crossing edge), with
+    // the person's radius as margin: this is what the cars yield to.
+    const c = E.crossing;
+    p.onZebra = !!c && (c.axis === 'x' ? Math.abs(p.x - c.x) : Math.abs(p.z - c.z)) <= c.length / 2 + 0.3;
+    // Committed to the crossing: from the first step off the walking line until past the far kerb.
+    // Cars yield from the moment a person sets off, as that person has already judged the gap.
+    p.crossing = !!c && p.along < E.length - this.o.inset + 0.3;
   }
 
   newTrip(p) {
@@ -154,19 +175,28 @@ export class Pedestrians {
   /** May p step onto zebra edge E at time t? Cars: records with { x, z, heading, speed }. */
   mayCross(p, E, t, cars) {
     const c = E.crossing, time = E.length / p.speed;
-    if (c.signal && this.lights && this.lights.offset.has(c.node)) {
-      return this.lights.crossingState(c, t) === 'walk' && this.lights.crossingClearTime(c, t) > time + this.o.clearMargin;
+    const signalled = c.signal && this.lights && this.lights.offset.has(c.node);
+    if (signalled && !(this.lights.crossingState(c, t) === 'walk' && this.lights.crossingClearTime(c, t) > time + this.o.clearMargin)) return false;
+    // A car standing on (or at) the zebra: wait until it has gone.
+    zebraCorners(c, this.o.carClear, _zebra);
+    for (const car of cars) {
+      if (Math.abs(c.x - car.x) + Math.abs(c.z - car.z) > c.length + 12) continue;
+      if (overlaps(carCorners(car.x, car.z, car.heading, _car), _zebra)) return false;
     }
-    // Plain zebra: no car heading for it that would arrive before the person is across.
+    // Signalised and on walk: only the cars turning into the street cross it, slowly; let one go
+    // that is about to. Plain zebra: no car heading for it that would arrive before the person is
+    // across.
+    const need = signalled ? this.o.turnGap : time + this.o.gapTime;
     const roadAxis = c.axis === 'x' ? 'z' : 'x';
     for (const car of cars) {
+      if (signalled && car.speed < 0.5) continue;
       const dx = c.x - car.x, dz = c.z - car.z;
       const along = roadAxis === 'x' ? dx : dz, across = roadAxis === 'x' ? dz : dx;
       if (Math.abs(across) > c.length / 2 + 1 || Math.abs(along) > this.o.look) continue;
       const toward = along * (roadAxis === 'x' ? Math.cos(car.heading) : Math.sin(car.heading));
       if (toward < -3) continue;                     // already past
       const eta = Math.max(0, Math.abs(along) - 3) / Math.max(car.speed, 0.5);
-      if (eta < time + this.o.gapTime) return false;
+      if (eta < need) return false;
     }
     return true;
   }
