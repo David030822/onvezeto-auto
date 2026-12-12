@@ -10,3 +10,6 @@ export const CAR = Object.freeze({
   wheelWidth: 0.25,
   rearOverhang: 0.85,         // rear bumper behind the rear axle
 });
+
+// Car colours for the traffic and the parked cars: muted, so the lamps and the ego car stand out.
+export const CAR_COLORS = Object.freeze([0xb9bdc0, 0x2d3236, 0x8a2f2a, 0x2f4f78, 0xd8d6cf, 0x5d6b4a, 0x8c7a5b, 0x4a4f5c]);

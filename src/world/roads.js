@@ -16,6 +16,7 @@ export const COLORS = Object.freeze({
   lot: 0x9a968c,           // courtyards behind the buildings
   park: 0x6f9a4c,          // park lawns
   path: 0xc7b99a,          // park paths
+  bay: 0x8f8b84,           // parking bays paved into the sidewalk (M3.3)
   ground: 0x76955a,        // grass beyond the city
 });
 
@@ -41,7 +42,7 @@ export function lotRect(block) {
 }
 
 /** Builds the city surface. `parks` lists the block ids drawn as lawn. Returns { mesh, triangles }. */
-export function buildRoadMesh(city, material, { parks = [], paths = [] } = {}) {
+export function buildRoadMesh(city, material, { parks = [], paths = [], bays = [] } = {}) {
   const q = new QuadBuilder(rngFor(city.seed, SALT.surface));
   const k = DIMS.kerb;
 
@@ -80,6 +81,8 @@ export function buildRoadMesh(city, material, { parks = [], paths = [] } = {}) {
     { minX: maxX, maxX: far, minZ, maxZ },
   ]) q.top(r, 0, COLORS.ground);
 
+  // Parking bays: darker paving 1 cm above the sidewalk, which they are part of.
+  for (const bay of bays) q.top(bay, k + 0.01, COLORS.bay);
   const mesh = new THREE.Mesh(q.build(), material);
   mesh.name = 'roads';
   return { mesh, triangles: q.triangles };

@@ -154,6 +154,8 @@ async function trafficChecks(page) {
   const read = () => page.evaluate(() => ({ ...window.__app.traffic, t: window.__app.lights.t, dc: window.__app.drawCalls }));
   const a = await read();
   if (!(a.cars === 30)) fail(`traffic: ${a.cars} cars, expected 30`);
+  const parked = await page.evaluate(() => window.__app.city.parkedCars);
+  if (!(parked === 60)) fail(`parking: ${parked} parked cars, expected 60`);
   await page.waitForTimeout(4000);
   const b = await read();
   if (!(b.distance > a.distance + 10)) fail(`traffic: cars covered only ${(b.distance - a.distance).toFixed(1)} m`);
@@ -162,6 +164,7 @@ async function trafficChecks(page) {
   await page.evaluate(() => { const c = window.__app.car; window.__app.view([c.x - Math.cos(c.heading) * 40, 30, c.z - Math.sin(c.heading) * 40], [c.x + Math.cos(c.heading) * 30, 0, c.z + Math.sin(c.heading) * 30]); });
   await page.waitForTimeout(800);
   await page.screenshot({ path: 'shot-traffic.png' });
+  console.log(`parking: ${parked} parked cars`);
   console.log(`traffic: ${b.cars} cars, ${b.moving} moving, ${(b.distance / 1000).toFixed(2)} km driven by ${b.t.toFixed(1)} simulated s, ${b.redRuns} red-light runs, ${b.dc} draw calls; screenshot shot-traffic.png`);
 }
 
