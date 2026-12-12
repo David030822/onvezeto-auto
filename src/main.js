@@ -24,6 +24,8 @@ import { TrafficLights } from './sim/lights.js';
 import { buildSignalMeshes } from './sim/lights-mesh.js';
 import { Traffic } from './sim/traffic.js';
 import { TrafficMesh } from './sim/traffic-mesh.js';
+import { Pedestrians } from './sim/pedestrians.js';
+import { PedestrianMesh } from './sim/pedestrian-mesh.js';
 
 const $ = (id) => document.getElementById(id);
 const hash = location.hash || '';
@@ -32,6 +34,7 @@ const LANES = /lanes/.test(hash);                       // draw the lane graph o
 const ROUTE = /route/.test(hash);                       // draw the planned route (M2.4)
 const LIGHTS = /lights/.test(hash);                     // signal states on the minimap (M3.1)
 const CARS = Number((hash.match(/cars(\d+)/) || [])[1] ?? 30);   // other cars (M3.2), #cars0 for none
+const PEOPLE = Number((hash.match(/people(\d+)/) || [])[1] ?? 50);  // pedestrians (M3.4), #people0 for none
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
@@ -149,7 +152,9 @@ function stepCar(dt) {
     vehicle.step(ctl);
     spin += (vehicle.distance - before) / CAR.wheelRadius;
     if (traffic) traffic.step(simClock);
+    if (people) people.step(simClock, carRecords);
   }
+  if (people) peopleMesh.update(people.people);
   if (trafficMesh) trafficMesh.update(traffic ? traffic.agents : [], world.parked);
   car.setPose(vehicle.x, vehicle.z, vehicle.heading);
   car.setWheels(vehicle.steer, spin);
@@ -205,6 +210,11 @@ function loop(now) {
     state.fps = Math.round((frames * 1000) / (now - fpsT));
     state.drawCalls = renderer.info.render.calls;          // of the last frame (PLAN.md §4: under 300)
     if (traffic) state.traffic = traffic.stats();
+    if (people) {
+      state.people.redStarts = people.redStarts;
+      state.people.walking = people.people.filter((p) => p.moving > 0).length;
+      state.people.onZebra = people.people.filter((p) => p.onZebra).length;
+    }
     state.triangles = renderer.info.render.triangles;
     frames = 0; fpsT = now;
     $('st-fps').textContent = String(state.fps);
@@ -232,6 +242,7 @@ async function start() {
   placeCar();
   placeSignals();
   placeTraffic();
+  placePeople();
   setView('chase');
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
@@ -271,6 +282,20 @@ function placeTraffic() {
   if (!traffic) return;
   state.traffic = traffic.stats();
   state.trafficCar = (i) => { const r = traffic.objects[i]; return { x: r.x, z: r.z, heading: r.heading, speed: r.speed }; };
+}
+
+// Pedestrians (M3.4): they look out for every moving car, the ego car included.
+let people = null, peopleMesh = null, carRecords = [];
+function placePeople() {
+  if (!PEOPLE) return;
+  people = new Pedestrians(world.city, world.crossings, lights, seed, { count: PEOPLE });
+  peopleMesh = new PedestrianMesh(makeSolidMaterial(), rngFor(seed, SALT.people), people.people.length);
+  for (const m of peopleMesh.meshes) world.group.add(m);
+  carRecords = (traffic ? traffic.objects : []).concat([state.car]);
+  peopleMesh.update(people.people);
+  $('st-people').textContent = String(people.people.length);
+  state.people = { count: people.people.length, redStarts: 0 };
+  state.person = (i) => { const p = people.people[i]; return { x: p.x, z: p.z, heading: p.heading, moving: p.moving, onZebra: p.onZebra }; };
 }
 
 // The car (M2). It starts on the road lane nearest the city centre and is driven by hand for now

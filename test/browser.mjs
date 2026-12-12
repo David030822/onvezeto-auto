@@ -165,6 +165,10 @@ async function trafficChecks(page) {
   await page.waitForTimeout(800);
   await page.screenshot({ path: 'shot-traffic.png' });
   console.log(`parking: ${parked} parked cars`);
+  const ppl = await page.evaluate(() => window.__app.people);
+  if (!(ppl && ppl.count === 50 && ppl.walking > 0)) fail(`people: ${JSON.stringify(ppl)}`);
+  else if (ppl.redStarts !== 0) fail(`people: ${ppl.redStarts} started crossing on red`);
+  else console.log(`people: ${ppl.count} pedestrians, ${ppl.walking} walking, ${ppl.onZebra} on zebras, ${ppl.redStarts} red starts`);
   console.log(`traffic: ${b.cars} cars, ${b.moving} moving, ${(b.distance / 1000).toFixed(2)} km driven by ${b.t.toFixed(1)} simulated s, ${b.redRuns} red-light runs, ${b.dc} draw calls; screenshot shot-traffic.png`);
 }
 

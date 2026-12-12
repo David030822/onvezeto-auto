@@ -87,4 +87,15 @@ export class TrafficLights {
     if (group === 'ew') p = (p + CYCLE / 2) % CYCLE;
     return p < TIMING.green - TIMING.walkEnd ? 'walk' : 'wait';
   }
+
+  /**
+   * Seconds until the traffic across a signalised zebra gets green: a pedestrian who starts now
+   * must be over by then.
+   */
+  crossingClearTime(crossing, t) {
+    const group = crossing.axis === 'z' ? 'ns' : 'ew';
+    let p = this.phase(crossing.node, t);
+    if (group === 'ew') p = (p + CYCLE / 2) % CYCLE;
+    return CYCLE / 2 - p;                                   // the other group's green starts at half a cycle
+  }
 }
