@@ -24,6 +24,7 @@ export class Minimap {
     this.base.width = canvas.width; this.base.height = canvas.height;
     this.view = { minX: -400, minZ: -400, size: 800 };
     this.route = null;
+    this.lights = null;
   }
 
   /** Draws the static map for a city world (roads, blocks, parks, buildings, signals). */
@@ -53,6 +54,31 @@ export class Minimap {
     }
   }
 
+  /**
+   * "#lights": each signalised approach drawn as a dot at its stop line in the colour its light
+   * shows. Approaches are listed once here; their colours are read each draw.
+   */
+  setLights(lights, world) {
+    this.lights = lights;
+    this.approaches = [];
+    for (const lane of world.lanes.lanes) {
+      if (lights.laneNode[lane.id] < 0 || lane.right !== -1) continue;
+      const [x, z] = lane.points[lane.points.length - 1];
+      this.approaches.push({ lane: lane.id, x, z });
+    }
+  }
+
+  drawLights(t) {
+    const ctx = this.ctx, n = this.canvas.width, v = this.view;
+    const COLORS = { red: '#ff4a3d', amber: '#ffb21a', green: '#3dff8a' };
+    for (const a of this.approaches) {
+      ctx.beginPath();
+      ctx.arc(((a.x - v.minX) / v.size) * n, ((a.z - v.minZ) / v.size) * n, n / 120, 0, Math.PI * 2);
+      ctx.fillStyle = COLORS[this.lights.signalState(a.lane, t)];
+      ctx.fill();
+    }
+  }
+
   /** A route to draw over the map (sim/route.js), or null. */
   setRoute(route) { this.route = route; }
 
@@ -71,10 +97,11 @@ export class Minimap {
   }
 
   /** Copies the static map and draws the camera (position, heading yaw, horizontal half field of view). */
-  draw(x, z, yaw, halfFov) {
+  draw(x, z, yaw, halfFov, t = 0) {
     const ctx = this.ctx, n = this.canvas.width, v = this.view;
     ctx.drawImage(this.base, 0, 0);
     if (this.route) this.drawRoute();
+    if (this.lights) this.drawLights(t);
     const cx = ((x - v.minX) / v.size) * n, cz = ((z - v.minZ) / v.size) * n;
     const reach = (120 / v.size) * n;
     // yaw 0 looks along -z, which is up on the map.

@@ -20,12 +20,15 @@ import { DriveKeys } from './ui/drive-keys.js';
 import { RoutePlanner, nextTurn } from './sim/route.js';
 import { ExpertDriver } from './sim/expert.js';
 import { buildRouteOverlay } from './ui/route-overlay.js';
+import { TrafficLights } from './sim/lights.js';
+import { buildSignalMeshes } from './sim/lights-mesh.js';
 
 const $ = (id) => document.getElementById(id);
 const hash = location.hash || '';
 const QUICK = /quick/.test(hash);                       // small training run, for testing (used from M4)
 const LANES = /lanes/.test(hash);                       // draw the lane graph over the city (M1.2)
 const ROUTE = /route/.test(hash);                       // draw the planned route (M2.4)
+const LIGHTS = /lights/.test(hash);                     // signal states on the minimap (M3.1)
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
@@ -127,11 +130,13 @@ freecam.onKey = (k) => {
 
 // The car's motion runs in fixed 1/60 s steps whatever the frame rate (vehicle.js); the frame
 // takes as many steps as the time it covers.
-let simTime = 0, spin = 0;
+// simClock is the simulation time in seconds, advanced only in fixed steps; the lights run on it.
+let simTime = 0, simClock = 0, spin = 0;
 function stepCar(dt) {
   simTime += dt;
   while (simTime >= STEP) {
     simTime -= STEP;
+    simClock += STEP;
     let ctl;
     if (state.driver === 'expert') {
       ctl = expert.update(vehicle);
@@ -172,6 +177,8 @@ function loop(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   stepCar(dt);
+  if (signals) state.lights.greens = signals.update(simClock);
+  state.lights.t = simClock;
   if (state.viewMode === 'chase') chase.update(vehicle, dt);
   else if (state.viewMode === 'cockpit') cockpit.update(vehicle);
   else freecam.update(dt);
@@ -180,7 +187,7 @@ function loop(now) {
     mapT = now;
     const halfFov = Math.atan(Math.tan((camera.fov * Math.PI) / 360) * camera.aspect);
     camera.getWorldDirection(lookDir);
-    minimap.draw(camera.position.x, camera.position.z, Math.atan2(-lookDir.x, -lookDir.z), halfFov);
+    minimap.draw(camera.position.x, camera.position.z, Math.atan2(-lookDir.x, -lookDir.z), halfFov, simClock);
     $('st-speed').textContent = String(Math.round(vehicle.speed * 3.6));
     // The sat-nav line: the only thing about the route the driving network will be told (M5).
     if (state.driver === 'expert') {
@@ -217,6 +224,7 @@ async function start() {
   freecam.lookFrom(0, 160, world.city.bounds.maxZ + 40, 0, 0, 0);
   minimap.setWorld(world);
   placeCar();
+  placeSignals();
   setView('chase');
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
@@ -225,6 +233,22 @@ async function start() {
   state.phase = 'run';
   requestAnimationFrame(loop);
 }
+// Traffic lights (M3.1): the controller is simulator state; the hardware is part of the world group
+// so it goes when the world does.
+let lights = null, signals = null;
+state.lights = { t: 0, greens: 0 };
+function placeSignals() {
+  lights = new TrafficLights(world.city, world.lanes);
+  signals = buildSignalMeshes(world, lights, makeSolidMaterial(), rngFor(seed, SALT.lights));
+  world.group.add(signals.hardware, signals.lamps);
+  signals.update(simClock);
+  state.lights.count = signals.count;
+  // For the browser test: a checksum of the lamp colours the GPU gets.
+  state.lampChecksum = () => signals.lamps.instanceColor.array.reduce((a, v, i) => a + v * ((i % 97) + 1), 0);
+  state.signalPost = () => { const l = world.lanes.lanes.find((x) => lights.laneNode[x.id] >= 0 && x.right === -1); return { x: l.points[1][0], z: l.points[1][1], heading: l.heading1 }; };
+  if (LIGHTS) minimap.setLights(lights, world);
+}
+
 // The car (M2). It starts on the road lane nearest the city centre and is driven by hand for now
 // (M2.3); the expert driver takes the wheel in M2.5.
 let car = null, planner = null, expert = null, route = null, routeMesh = null;
