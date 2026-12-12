@@ -30,6 +30,7 @@ import { Pedestrians } from './sim/pedestrians.js';
 import { PedestrianMesh } from './sim/pedestrian-mesh.js';
 import { EventLog } from './sim/events.js';
 import { CollisionMonitor } from './sim/collisions.js';
+import { buildSolidWorld } from './sim/solid.js';
 
 const $ = (id) => document.getElementById(id);
 const hash = location.hash || '';
@@ -89,7 +90,7 @@ window.addEventListener('resize', resize);
 // ---------------------------------------------------------------------------
 const state = { phase: 'init', seed, fps: 0, config: CONFIG };
 const events = new EventLog();                // M3.5, filled by the referee and the traffic
-let referee = null;
+let referee = null, walls = null;
 window.__app = state;
 
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
@@ -108,7 +109,7 @@ const VIEWS = ['chase', 'cockpit', 'free'];
 const VIEW_NAMES = { chase: 'követő', cockpit: 'vezetőülés', free: 'szabad' };
 const HINTS = {
   expert: 'Az autó magát vezeti · M: kézi vezetés · C: nézet · L: sávok · másik város: #w123',
-  manual: '↑/W: gáz · ↓/S: fék · ←/→ vagy A/D: kormány · M: önvezetés · C: nézet · L: sávok · másik város: #w123',
+  manual: '↑/W: gáz · ↓/S: fék, állva tolatás · ←/→ vagy A/D: kormány · M: önvezetés · C: nézet · L: sávok · másik város: #w123',
   free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · L: sávok',
 };
 function setView(mode) {
@@ -159,6 +160,7 @@ function stepCar(dt) {
       vehicle.step(ctl);
       if (traffic) traffic.step(simClock);
     }
+    if (walls) walls.resolve(vehicle, simClock);           // nothing is driven through (#66)
     if (state.driver === 'expert' && expert.route !== route) setRoute(expert.route);   // the next trip was joined on
     spin += (vehicle.distance - before) / CAR.wheelRadius;
     if (people) people.step(simClock, carRecords);
@@ -273,8 +275,10 @@ async function start() {
 let lights = null, signals = null;
 state.lights = { t: 0, greens: 0 };
 // Speed-limit signs (#65): two draw calls for all of them.
+let signPosts = [];
 function placeSigns() {
   const signs = layoutSigns(world.city, world.lanes);
+  signPosts = signs.map((x) => ({ x: x.x, z: x.z }));
   const built = buildSignMeshes(signs, makeSolidMaterial(), rngFor(seed, SALT.limits));
   for (const m of built.meshes) world.group.add(m);
   state.signs = { count: built.count, limits: [...new Set(signs.map((x) => x.limit))].sort((a, b) => a - b) };
@@ -321,6 +325,13 @@ function placeReferee() {
   if (traffic) for (const a of traffic.agents) if (!a.ego) referee.track(a.vehicle, 'car', `car ${a.id}`);
   world.parked.forEach((r, i) => referee.track(r, 'car', `parked ${i}`, true));
   if (people) for (const p of people.people) referee.track(p.record, 'person', `person ${p.id}`);
+  // Solid world for the ego car (#66): buildings, trees, lamps, sign and signal posts, the other
+  // cars, parked cars, people and the map edge.
+  walls = buildSolidWorld({
+    city: world.city, buildings: world.buildings, objects: world.objects,
+    posts: signals.posts.map((p, i) => ({ ...p, name: `signal post ${i}` })).concat(signPosts.map((p, i) => ({ ...p, name: `sign ${i}` }))),
+    parked: world.parked, agents: traffic ? traffic.agents : [], people: people ? people.people : [], log: events,
+  });
   state.events = events;
   events.listeners.push(showEvents);
   showEvents();

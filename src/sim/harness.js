@@ -72,16 +72,17 @@ export function formatRun(r) {
  * @param {{seed:number, seconds:number, cars?:number, people?:number, parked?:boolean,
  *          onStep?:(t:number)=>void, now?:()=>number}} opts
  */
-export async function runCity({ seed, seconds, cars = 30, people = 50, parked = true, onStep = null, now = () => performance.now() }) {
+export async function runCity({ seed, seconds, cars = 30, people = 50, parked = true, solid = true, onStep = null, now = () => performance.now() }) {
   // Loaded here, not at the top: these modules import three for their meshes, and the plain
   // expert harness above should stay usable without it.
   const [{ layoutMarkings }, { layoutBuildings }, { layoutGreenery }, { layoutParking }, { TrafficLights }, { Traffic },
-    { Pedestrians }, { CollisionMonitor }, { EventLog }] = await Promise.all([
+    { Pedestrians }, { CollisionMonitor }, { EventLog }, { buildSolidWorld }, { layoutSigns }] = await Promise.all([
     import('../world/markings.js'), import('../world/buildings.js'), import('../world/greenery.js'), import('../world/parking.js'),
-    import('./lights.js'), import('./traffic.js'), import('./pedestrians.js'), import('./collisions.js'), import('./events.js')]);
+    import('./lights.js'), import('./traffic.js'), import('./pedestrians.js'), import('./collisions.js'), import('./events.js'), import('./solid.js'), import('../world/signs.js')]);
   const city = generateCity(seed), graph = buildLaneGraph(city);
   const { crossings } = layoutMarkings(city);
-  const parkedCars = parked ? layoutParking(city, layoutGreenery(city, layoutBuildings(city), crossings).objects, crossings).cars : [];
+  const built = layoutBuildings(city), green = layoutGreenery(city, built, crossings);
+  const parkedCars = parked ? layoutParking(city, green.objects, crossings).cars : [];
   const lights = new TrafficLights(city, graph);
 
   const near = nearestLane(graph, 0, 0, 'road');
@@ -103,12 +104,18 @@ export async function runCity({ seed, seconds, cars = 30, people = 50, parked = 
   parkedCars.forEach((r, i) => referee.track(r, 'car', `parked ${i}`, true));
   if (walkers) for (const w of walkers.people) referee.track(w.record, 'person', `person ${w.id}`);
 
+  // The ego car is solid against everything (#66); the expert should never need it.
+  const walls = solid ? buildSolidWorld({ city, buildings: built.buildings, objects: green.objects,
+    posts: layoutSigns(city, graph).map((s, i) => ({ x: s.x, z: s.z, name: `sign ${i}` })),
+    parked: parkedCars, agents: traffic.agents, people: walkers ? walkers.people : [], log }) : null;
+
   const steps = Math.round(seconds / STEP);
   let maxLateral = 0, t = 0;
   const t0 = now();
   for (let i = 0; i < steps; i++) {
     t = (i + 1) * STEP;
     traffic.step(t);
+    if (walls) walls.resolve(car, t);
     if (walkers) walkers.step(t, carRecords);
     referee.check(t);
     const e = Math.abs(expert.lateral);
@@ -143,6 +150,7 @@ export async function runCity({ seed, seconds, cars = 30, people = 50, parked = 
     gridlock: Math.max(stats.maxStoppedFree, traffic.ego.maxStoppedFree) > 60,
     meanTrafficSpeed: stats.distance / Math.max(1, stats.cars) / seconds,
     speedup: seconds / wall,
+    solidHits: walls ? walls.hits : 0,
   };
 }
 

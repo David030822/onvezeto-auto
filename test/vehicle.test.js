@@ -129,3 +129,30 @@ test('manual keys: holding right at 30 km/h turns 90° on a radius under 10 m', 
   assert.ok(car.heading >= Math.PI / 2);
   assert.ok(car.x < 12 && car.z < 12, 'a town corner, not a sweeping curve');
 });
+
+test('reverse gear: only from a standstill, capped at 15 km/h, steering mirrored', () => {
+  const moving = new Vehicle({ speed: 5 });
+  moving.step({ throttle: 1, reverse: true });
+  assert.ok(moving.speed > 5, 'reverse is ignored while rolling forwards');
+  const car = new Vehicle({ heading: 0 });
+  for (let i = 0; i < 300; i++) car.step({ throttle: 1, reverse: true, steer: 1 });
+  console.log(`  after 5 s in reverse: ${(car.speed * 3.6).toFixed(1)} km/h, at (${car.x.toFixed(1)}, ${car.z.toFixed(1)}), heading ${(car.heading * 180 / Math.PI).toFixed(0)}°`);
+  assert.ok(Math.abs(car.speed * 3.6 + 15) < 0.01, 'capped at 15 km/h backwards');
+  const turn = new Vehicle({ heading: 0, steer: VEHICLE.maxSteer });
+  for (let i = 0; i < 60; i++) turn.step({ throttle: 0.3, reverse: true, steer: 1 });
+  assert.ok(turn.heading < 0 && turn.x < 0, 'backing with the wheels turned right swings the nose left');
+  const stopped = new Vehicle({ speed: -3 });
+  for (let i = 0; i < 120; i++) stopped.step({ brake: 1 });
+  assert.equal(stopped.speed, 0, 'braking stops it and it does not roll forwards');
+});
+
+test('manual keys: ↓ brakes while moving, reverses from a standstill, ↑ brakes a reversing car', async () => {
+  globalThis.window ??= { addEventListener() {} };
+  const { DriveKeys } = await import('../src/ui/drive-keys.js');
+  const k = new DriveKeys();
+  k.keys.add('arrowdown');
+  assert.deepEqual([k.update(8, VEHICLE).brake, k.update(8, VEHICLE).reverse], [1, false]);
+  assert.deepEqual([k.update(0, VEHICLE).throttle, k.update(0, VEHICLE).reverse], [1, true]);
+  k.keys.clear(); k.keys.add('arrowup');
+  assert.deepEqual([k.update(-2, VEHICLE).brake, k.update(-2, VEHICLE).throttle], [1, 0]);
+});
