@@ -210,7 +210,7 @@ async function sensorChecks(page) {
   if (hz('wide') > 10.5 || hz('narrow') > 10.5) fail(`sensors: over 10 Hz (${hz('wide').toFixed(1)}, ${hz('narrow').toFixed(1)})`);
   for (const k of ['wide', 'narrow']) {
     const r = await page.evaluate((k) => window.__app.sensorProbe(k), k);
-    if (!r) { fail(`sensors: ${k} probe got no image`); continue; }
+    if (!r) { fail(`sensors: ${k} probe got no image (${JSON.stringify(await page.evaluate(() => window.__app.rigCapture && window.__app.rigCapture()))})`); continue; }
     if (!(r.rays >= 20 && r.within / r.rays >= 0.95 && r.median < 0.1 && r.skyOk === r.sky)) fail(`sensors: ${k} depth against rays ${JSON.stringify(r)}`);
     console.log(`sensors: ${k} ${b.s[k].width}x${b.s[k].height}, vertical fov ${b.s[k].fov}°, ${hz(k).toFixed(1)} Hz at ${(frames / secs).toFixed(1)} fps; depth vs ${r.rays} rays: ${r.within} within 0.5 m, median ${r.median} m, worst ${r.worst} m; render ${b.s[k].renderMs} ms, read ${b.s[k].readMs} ms, latency ${b.s[k].latencyMs} ms`);
   }
