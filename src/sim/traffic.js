@@ -91,11 +91,13 @@ export class Traffic {
    * @param {object} graph  lane graph
    * @param {import('./lights.js').TrafficLights} lights
    * @param {number} seed
-   * @param {{count?:number, ego?:{vehicle:Vehicle, expert:ExpertDriver}}} opts  the ego car takes
-   *   part as an obstacle and a junction user; it is driven elsewhere.
+   * @param {{count?:number, ego?:{vehicle:Vehicle, expert:ExpertDriver}, log?:EventLog}} opts  the
+   *   ego car takes part as an obstacle and a junction user; it is driven elsewhere. Red-light runs
+   *   (the ego car's too) go to `log` when one is given.
    */
-  constructor(graph, lights, seed, { count = 30, ego = null, opts = TRAFFIC } = {}) {
+  constructor(graph, lights, seed, { count = 30, ego = null, log = null, opts = TRAFFIC } = {}) {
     this.graph = graph;
+    this.log = log;                                                // events.js, for red-light runs
     this.lights = lights;
     this.o = opts;
     this.conflicts = connectorConflicts(graph);
@@ -149,7 +151,7 @@ export class Traffic {
     const r = a.expert.route;
     if (r !== a.routeRef) {
       // A joined route keeps its prefix, so the lane index stays valid; a new route starts over.
-      if (!(r.lanes.length >= a.routeRef.lanes.length && r.lanes[0] === a.routeRef.lanes[0] && r.startS === a.routeRef.startS)) a.laneIdx = 0;
+      if (!(r.lanes.length >= a.routeRef.lanes.length && r.lanes[0] === a.routeRef.lanes[0] && r.startS === a.routeRef.startS)) { a.laneIdx = 0; a.front = 0; }
       a.routeRef = r;
     }
     const s = a.expert.s;
@@ -237,7 +239,15 @@ export class Traffic {
    */
   step(t, dt = STEP) {
     const o = this.o, lead = this._lead || (this._lead = { gap: 0, speed: 0 });
-    for (const a of this.agents) this.locate(a);
+    for (const a of this.agents) {
+      this.locate(a);
+      if (a.external) {
+        // The ego car moved before this step: check the stop lines its front bumper passed.
+        const front = a.expert.s + FRONT;
+        if (a.front > 0 && front > a.front) this.checkLine(a, a.front, front, t);
+        a.front = front;
+      }
+    }
     this.fillOccupancy();
 
     // Junction slots. A car keeps its slot until its rear axle has left the connector.
@@ -332,7 +342,14 @@ export class Traffic {
       const lane = this.graph.lanes[r.lanes[k]];
       if (lane.stopS === null || lane.kind !== 'road') continue;
       const line = r.offsets[k] + lane.stopS;
-      if (s0 < line && s1 >= line && this.lights.signalState(lane.id, t) === 'red') this.redRuns++;
+      if (s0 < line && s1 >= line && this.lights.signalState(lane.id, t) === 'red') {
+        if (!a.external) this.redRuns++;
+        if (this.log) {
+          const car = a.vehicle;
+          const x = car.x + FRONT * Math.cos(car.heading), z = car.z + FRONT * Math.sin(car.heading);
+          this.log.add('red', t, [a.external ? 'ego' : `car ${a.id}`], x, z, { lane: lane.id });
+        }
+      }
     }
   }
 

@@ -169,6 +169,14 @@ async function trafficChecks(page) {
   if (!(ppl && ppl.count === 50 && ppl.walking > 0)) fail(`people: ${JSON.stringify(ppl)}`);
   else if (ppl.redStarts !== 0) fail(`people: ${ppl.redStarts} started crossing on red`);
   else console.log(`people: ${ppl.count} pedestrians, ${ppl.walking} walking, ${ppl.onZebra} on zebras, ${ppl.redStarts} red starts`);
+  // Event log (M3.5): counts on the panel match window.__app.events; the other cars run no reds.
+  const ev = await page.evaluate(() => ({ counts: window.__app.events.counts, list: window.__app.events.list,
+    panel: document.getElementById('st-events').textContent }));
+  const c = ev.counts;
+  if (!(c && ev.panel === `${c.collision} / ${c.red} / ${c.nearMiss}`)) fail(`events: panel "${ev.panel}" vs ${JSON.stringify(c)}`);
+  const otherReds = ev.list.filter((e) => e.type === 'red' && !e.agents.includes('ego')).length;
+  if (otherReds) fail(`events: ${otherReds} red-light runs by other cars`);
+  console.log(`events: ${JSON.stringify(c)} (the ego car does not yet react to traffic; M3.6)`);
   console.log(`traffic: ${b.cars} cars, ${b.moving} moving, ${(b.distance / 1000).toFixed(2)} km driven by ${b.t.toFixed(1)} simulated s, ${b.redRuns} red-light runs, ${b.dc} draw calls; screenshot shot-traffic.png`);
 }
 
