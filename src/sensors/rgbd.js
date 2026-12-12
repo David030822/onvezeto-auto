@@ -43,6 +43,9 @@ export function createDepthMaterial(far) {
 
 export const RGBD_DEFAULTS = Object.freeze({ width: 256, height: 160, fov: 60, near: 0.5, far: 400 });
 
+/** Milliseconds after which poll() reads a capture whose fence has not signalled. */
+export const STALL_MS = 400;
+
 export class RGBDCamera {
   /**
    * @param {THREE.WebGLRenderer} renderer
@@ -72,6 +75,7 @@ export class RGBDCamera {
     this._clear = new THREE.Color();                 // reused: no allocation per capture
     this._pbo = null;                                // pixel buffers for begin()/poll(), WebGL2 only
     this._sync = null;                               // fence of the capture in flight
+    this._began = 0;                                 // when it was started (performance.now())
   }
 
   /** Renders colour + depth from the given pose and reads both back to the CPU. */
@@ -105,6 +109,7 @@ export class RGBDCamera {
     this._render(position, quaternion, true);
     this._sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     gl.flush();
+    this._began = performance.now();
     return true;
   }
 
@@ -113,10 +118,12 @@ export class RGBDCamera {
     if (!this._sync) return false;
     const gl = this.renderer.getContext();
     const r = gl.clientWaitSync(this._sync, 0, 0);
-    if (r === gl.TIMEOUT_EXPIRED) return false;
+    // A fence that has not signalled after STALL_MS is read anyway: getBufferSubData then waits for
+    // the GPU, once. On the GitHub runner (software GPU at 2–3 frames/s) fences stayed unsignalled
+    // for seconds and the wide camera never delivered; a late image beats none.
+    if (r === gl.TIMEOUT_EXPIRED && performance.now() - this._began < STALL_MS) return false;
     gl.deleteSync(this._sync);
     this._sync = null;
-    if (r === gl.WAIT_FAILED) return false;
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this._pbo[0]);
     gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.rgba);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this._pbo[1]);
