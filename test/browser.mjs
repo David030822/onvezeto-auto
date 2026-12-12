@@ -312,6 +312,22 @@ try {
       console.log(`dataset-quick: ${d.views} views in ${d.seconds} s (${d.msPerView} ms each), ${d.samples} samples, hash ${d.hash} twice; train ${d.classes.map((c, i) => `${c} ${d.train[i]}`).join(', ')}; val ${d.val.join(' / ')}`);
     }
 
+    // #train-quick (M4.4, #73): collection, two training rounds in a worker while the page keeps
+    // drawing, then detection running in one worker per camera.
+    const { page: trPage, app: trApp } = await open(`${base}#train-quick`, 'train-quick');
+    const rep = trApp && trApp.perception && trApp.perception.report;
+    if (!rep || rep.rounds.length !== 2) fail(`train-quick: no training report (${JSON.stringify(trApp && trApp.perception)})`);
+    else {
+      const [r1, r2] = rep.rounds;
+      if (!(r2.samples > r1.samples && r2.accuracy > 40)) fail(`train-quick: rounds ${JSON.stringify(rep.rounds.map((r) => [r.samples, r.accuracy]))}`);
+      if (!(rep.mainFpsWhileTraining > 5)) fail(`train-quick: the page drew ${rep.mainFpsWhileTraining} frames/s while the worker trained`);
+      const live = await trPage.waitForFunction(() => { const l = window.__app.perception.live; return l.wide && l.narrow && l.wide.done > 2 && l.narrow.done > 2 && l; }, null, { timeout: 60000 })
+        .then((h) => h.jsonValue(), () => null);
+      if (!live) fail(`train-quick: no detections from the workers (${JSON.stringify(await trPage.evaluate(() => window.__app.perception.live))})`);
+      else console.log(`train-quick: ${rep.views} views, ${rep.epochs} epochs in ${rep.seconds} s; validation accuracy ${r1.accuracy}% then ${r2.accuracy}% on ${r2.samples} samples; page at ${rep.mainFpsWhileTraining} frames/s while training; detection ${live.wide.ms} ms (wide) and ${live.narrow.ms} ms (narrow) per frame, ${live.wide.dropped + live.narrow.dropped} frames dropped`);
+    }
+    await trPage.close();
+
     // #fps-quick: the frame-rate page runs to the end and reports its numbers.
     const { page: fpsPage, app: fpsApp } = await open(`${base}#fps-quick`, 'fps-quick');
     const run = fpsApp && fpsApp.fpsRun;

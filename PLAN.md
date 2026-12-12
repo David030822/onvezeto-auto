@@ -186,6 +186,28 @@ GPU). Training and validation patches per class:
 - The second round (hard negatives) comes with training in #73. The same seed gives the same
   data: hash `fa258bbb` for the full run, checked twice in the browser test on the quick run.
 
+### Perception training and inference (M4.4, #73)
+
+*Measured* on 2026-12-12 in the cloud container (SwiftShader, 4 cores), `#train`, seed 2026:
+1,200 views and 12 epochs in **180 s** from the first view to driving with perception on.
+
+| Step | Time | Notes |
+|---|---:|---|
+| Collect 660 views | 48 s | software GPU; the Mac renders far faster |
+| Round 1: 6,884 patches × 6 epochs, in a worker | 24 s | 1,712 samples/s |
+| Collect 540 views with hard negatives | 55 s | 60 background windows per view tried on the round-1 network |
+| Round 2: 14,505 patches × 6 epochs, in a worker | 50 s | 1,758 samples/s |
+| Detection per frame, one worker per camera | 139 ms (wide, 287 windows), 156 ms (narrow, 308) | about 2,000 windows/s per worker |
+
+- The page kept drawing at **58 frames per second** while the worker trained.
+- Validation (200 views, split by view) after round 2: 86.2% of patches right. Recall: background
+  90.6%, car 73.8%, pedestrian 86.2%, light red 64.5%, light yellow 88.5%, light green 85.1%.
+  Precision: 90.5, 66.1, 79.2, 84.9, 87.9 and 99.5%. Red lights are most often taken for
+  background (50 of 200), cars and pedestrians for each other. These are per-patch numbers; the
+  exit criteria are per object within 30 m, measured in #77.
+- **Decided:** one worker per camera. Each camera sends a frame every 100 ms and a worker needs
+  about 100 ms on the Mac (140–160 ms here); a busy worker skips the frame instead of queueing it.
+
 ### What that buys
 
 Measured rates applied to the planned workloads. Data collection is still a guess until M4.
@@ -203,7 +225,7 @@ Measured rates applied to the planned workloads. Data collection is still a gues
 **Sizes confirmed.** The perception candidate (12/24 filters) and the driving candidate stay.
 One correction: one worker at 97 ms per frame gives exactly 10 Hz with nothing to spare, so
 perception inference should split each frame's windows over two workers (about 50 ms per frame)
-or run at 8 Hz. Decided in M4; the capture cost (1 ms) does not change it.
+or run at 8 Hz. Decided in M4 (#73): one worker per camera, frames skipped while busy.
 
 ### World (targets)
 

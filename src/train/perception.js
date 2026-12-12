@@ -21,6 +21,7 @@ import { visibleObjects } from '../truth/visible.js';
 import { sceneObjects } from '../truth/objects.js';
 import { pointAt } from '../world/lanes.js';
 import { CYCLE } from '../sim/lights.js';
+import { mulberry32 } from '../noise.js';
 
 export const DATASET = Object.freeze({
   views: 1200,                // full run; #dataset-quick uses `quickViews`
@@ -30,6 +31,7 @@ export const DATASET = Object.freeze({
   jitterCrops: 2,            // extra windows per rare object, shifted off the grid (see below)
   background: 6,             // random background windows per view
   hard: 8,                   // hard negatives per view in the mining round
+  probe: 60,                 // background windows per view the first network is tried on
   valEvery: 6,               // every sixth view is validation
   closeLight: 13,            // m: nearer than this a light view uses the wide camera
   advance: 0.7,              // simulated seconds between views, so traffic and people move on
@@ -178,11 +180,14 @@ export async function collectDataset(ctx, dataset, { rand, first, count, total, 
       add(win, label, false); add(win, label, true);
     }
     if (miningNet) {
+      // Probe a random subset: every window of every view would cost the main thread nearly a
+      // minute of forward passes.
       let hard = 0;
-      for (const win of background) {
-        if (hard >= DATASET.hard) break;
+      for (let k = 0; k < DATASET.probe && hard < DATASET.hard && background.length; k++) {
+        const j = Math.floor(rand() * background.length);
+        const win = background[j];
         extractPatch(cam.rgba, W, H, win, probe, 0);
-        if (miningNet.forward(probe, 0)[0] < 0.5) { add(win, 0, false); hard++; }
+        if (miningNet.forward(probe, 0)[0] < 0.5) { add(win, 0, false); hard++; background.splice(j, 1); }
       }
     }
     for (let k = 0; k < DATASET.background && background.length; k++) {
@@ -230,4 +235,79 @@ export function packDataset({ patches, labels, viewOf }) {
     for (let i = 0; i < bits.length; i++) mix(bits[i]);
   }
   return { train, val, hash: h.toString(16).padStart(8, '0') };
+}
+
+// ---------------------------------------------------------------------------
+// Training (M4.4): the drone's trainNetwork(), with the network in a worker.
+// ---------------------------------------------------------------------------
+export const TRAINING = Object.freeze({
+  epochs: 12,               // in all; half in each round, as in the drone
+  quickEpochs: 4,
+  lr: 0.02,
+  firstRound: 0.55,         // share of the views collected before the first round
+});
+
+/**
+ * Per-class recall and precision of a network on packed data, plus the confusion matrix
+ * (rows: true class, columns: predicted).
+ */
+export function evaluate(net, { X, y }) {
+  const C = CLASSES.length, n = y.length;
+  const confusion = Array.from({ length: C }, () => new Array(C).fill(0));
+  let ok = 0;
+  for (let k = 0; k < n; k++) {
+    const p = net.forward(X, k * PATCH_INPUTS);
+    let best = 0;
+    for (let c = 1; c < C; c++) if (p[c] > p[best]) best = c;
+    confusion[y[k]][best]++;
+    if (best === y[k]) ok++;
+  }
+  const recall = confusion.map((row, c) => { const s = row.reduce((a, b) => a + b, 0); return s ? row[c] / s : null; });
+  const precision = confusion.map((_, c) => { let s = 0; for (let r = 0; r < C; r++) s += confusion[r][c]; return s ? confusion[c][c] / s : null; });
+  return { accuracy: n ? ok / n : 0, recall, precision, confusion, valSamples: n };
+}
+
+/**
+ * Collects the dataset and trains the perception network in two rounds: the first on 55% of the
+ * views, the second after collecting the rest with hard negatives that the first network gets
+ * wrong. The network trains in a worker; the main thread keeps a copy for mining and evaluation.
+ * @param {object} ctx  as collectDataset(), plus onPhase(phase, detail, fraction)
+ * @param {import('../perception/runner.js').PerceptionRunner} runner
+ * @param {{seed: number, views: number, epochs: number, net: object}} run
+ *   net: a main-thread perception network (perceptionNet()) that receives the weights
+ */
+export async function trainPerception(ctx, runner, { seed, views, epochs, net }) {
+  const rand = mulberry32(seed * 7919 + 13);
+  const first = Math.round(views * TRAINING.firstRound), half = Math.ceil(epochs / 2);
+  const phase = ctx.onPhase || (() => {});
+  const report = { views, epochs, rounds: [] };
+  const data = newDataset();
+  const t0 = performance.now();
+  let weights = null, epochsDone = 0;
+
+  const round = async (k, epochsHere) => {
+    const packed = packDataset(data);
+    const val = { X: packed.val.X, y: packed.val.y };
+    const n = packed.train.y.length;
+    const trained = await runner.train({
+      X: packed.train.X, y: packed.train.y, epochs: epochsHere, lr: TRAINING.lr, seed: seed * 31 + k, weights,
+      onEpoch: (e, loss) => phase('train', `${epochsDone + e} / ${epochs} epoch · veszteség ${loss.toFixed(3)}`, (epochsDone + e) / epochs),
+    });
+    weights = trained.weights;
+    epochsDone += epochsHere;
+    net.load(weights);
+    const ev = evaluate(net, val);
+    report.rounds.push({ train: packed.train.counts, val: packed.val.counts, samples: n, seconds: trained.ms / 1000, samplesPerSecond: Math.round((n * epochsHere) / (trained.ms / 1000)), ...ev, hash: packed.hash });
+  };
+
+  phase('collect', 'Tanítóadatok gyűjtése', 0);
+  report.collectSeconds = await collectDataset({ ...ctx, onProgress: (i, total, n) => phase('collect', `${i} / ${total} nézet · ${n} minta`, i / total) }, data, { rand, first: 0, count: first, total: views });
+  await round(1, half);
+  phase('mine', 'Nehéz esetek gyűjtése', 0);
+  report.mineSeconds = await collectDataset({ ...ctx, onProgress: (i, total, n) => phase('mine', `${i} / ${total} nézet · ${n} minta`, i / total) }, data, { rand, first, count: views - first, total: views, miningNet: net });
+  await round(2, epochs - half);
+  report.seconds = (performance.now() - t0) / 1000;
+  report.stats = data.stats;
+  data.patches.length = data.labels.length = data.viewOf.length = 0;       // free the memory
+  return { weights, report };
 }
