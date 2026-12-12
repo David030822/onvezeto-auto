@@ -39,6 +39,7 @@ export class PerceptionRunner {
       const p = lane.pose, s = lane.sentPose;
       p.t = s.t; p.x = s.x; p.z = s.z; p.heading = s.heading;
       if (this.onDetections) this.onDetections(name, m.hits, lane);
+      if (lane.resolveHits) { const r = lane.resolveHits; lane.resolveHits = null; r(m.hits); }
       return;
     }
     if (m.type === 'epoch') { if (lane.onEpoch) lane.onEpoch(m.epoch, m.loss); return; }
@@ -104,6 +105,18 @@ export class PerceptionRunner {
     lane.sent++;
     lane.worker.postMessage({ type: 'detect', id: lane.sent, camera: name, frame: f, threshold: this.threshold }, [f.rgba.buffer, f.depth.buffer]);
     return true;
+  }
+
+  /**
+   * Sends a frame and resolves with its detections (fast-forward runs that wait for every frame,
+   * such as the M4 exit run). Resolves null if the camera's worker is busy.
+   */
+  detectNow(name, cam, pose) {
+    const lane = this.lanes[name];
+    if (lane.busy || !this.ready) return Promise.resolve(null);
+    const p = new Promise((resolve) => { lane.resolveHits = resolve; });
+    this.submit(name, cam, pose);
+    return p;
   }
 
   dispose() { for (const name of this.cameras) this.lanes[name].worker.terminate(); }
