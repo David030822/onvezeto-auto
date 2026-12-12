@@ -17,11 +17,14 @@ import { Minimap } from './ui/minimap.js';
 import { Vehicle, STEP, VEHICLE } from './sim/vehicle.js';
 import { ChaseCamera, CockpitCamera } from './ui/carcam.js';
 import { DriveKeys } from './ui/drive-keys.js';
+import { RoutePlanner, nextTurn } from './sim/route.js';
+import { buildRouteOverlay } from './ui/route-overlay.js';
 
 const $ = (id) => document.getElementById(id);
 const hash = location.hash || '';
 const QUICK = /quick/.test(hash);                       // small training run, for testing (used from M4)
 const LANES = /lanes/.test(hash);                       // draw the lane graph over the city (M1.2)
+const ROUTE = /route/.test(hash);                       // draw the planned route (M2.4)
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
@@ -193,8 +196,20 @@ async function start() {
 }
 // The car (M2). It starts on the road lane nearest the city centre and is driven by hand for now
 // (M2.3); the expert driver takes the wheel in M2.5.
-let car = null;
+let car = null, planner = null, route = null, routeMesh = null;
 const vehicle = new Vehicle();
+
+function setRoute(r) {
+  route = r;
+  const next = nextTurn(r, r.startS);
+  state.route = { lanes: r.lanes.length, length: Math.round(r.length), junctions: r.junctions.length, turns: r.junctions.map((j) => j.turn), next: { turn: next.turn, distance: Math.round(next.distance) } };
+  if (!ROUTE) return;
+  if (routeMesh) { scene.remove(routeMesh); routeMesh.geometry.dispose(); }
+  routeMesh = buildRouteOverlay(r);
+  scene.add(routeMesh);
+  state.routeOverlay = true;
+  minimap.setRoute(r);
+}
 function placeCar() {
   if (!car) {
     car = new CarMesh(makeSolidMaterial(), rngFor(seed, SALT.car));
@@ -208,6 +223,10 @@ function placeCar() {
   car.setPose(p.x, p.z, p.heading);
   car.setWheels(0, 0);
   state.car = { x: p.x, z: p.z, heading: p.heading, speed: 0, steer: 0 };
+  // The first trip: from where the car stands to a random destination (M2.4). The expert driver
+  // follows it from M2.5 on; until then #route only shows it.
+  planner = new RoutePlanner(world.lanes, seed);
+  setRoute(planner.next(near.lane, near.s));
 }
 
 // #bench measures the layer library and the RGB-D camera instead of running the scene (issue #14).

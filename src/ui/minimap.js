@@ -23,6 +23,7 @@ export class Minimap {
     this.base = document.createElement('canvas');
     this.base.width = canvas.width; this.base.height = canvas.height;
     this.view = { minX: -400, minZ: -400, size: 800 };
+    this.route = null;
   }
 
   /** Draws the static map for a city world (roads, blocks, parks, buildings, signals). */
@@ -52,10 +53,28 @@ export class Minimap {
     }
   }
 
+  /** A route to draw over the map (sim/route.js), or null. */
+  setRoute(route) { this.route = route; }
+
+  drawRoute() {
+    const r = this.route, ctx = this.ctx, n = this.canvas.width, v = this.view;
+    ctx.beginPath();
+    for (let i = 0; i < r.xs.length; i++) {
+      const x = ((r.xs[i] - v.minX) / v.size) * n, z = ((r.zs[i] - v.minZ) / v.size) * n;
+      if (i === 0) ctx.moveTo(x, z); else ctx.lineTo(x, z);
+    }
+    ctx.strokeStyle = '#ff5fd2';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    const end = r.xs.length - 1;
+    marker(ctx, 'square', ((r.xs[end] - v.minX) / v.size) * n, ((r.zs[end] - v.minZ) / v.size) * n, n / 80, '#ff5fd2');
+  }
+
   /** Copies the static map and draws the camera (position, heading yaw, horizontal half field of view). */
   draw(x, z, yaw, halfFov) {
     const ctx = this.ctx, n = this.canvas.width, v = this.view;
     ctx.drawImage(this.base, 0, 0);
+    if (this.route) this.drawRoute();
     const cx = ((x - v.minX) / v.size) * n, cz = ((z - v.minZ) / v.size) * n;
     const reach = (120 / v.size) * n;
     // yaw 0 looks along -z, which is up on the map.
