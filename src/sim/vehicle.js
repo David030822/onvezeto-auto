@@ -2,7 +2,8 @@
 // are merged into one, the rear wheel rolls without slipping, and the front wheel sets the turn:
 // the rear axle moves along a circle of radius L / tan(δ). At town speeds (≤ 40 km/h, lateral
 // acceleration ≤ 2–3 m/s²) tyre slip is small, so this is close to a real car and much cheaper
-// than a dynamic model (course link: the car simulator as a VR type, a virtual vehicle driven by
+// than a dynamic model. The model has no grip limit in a turn, so the drivers keep the lateral
+// acceleration down themselves (expert.js, drive-keys.js) (course link: the car simulator as a VR type, a virtual vehicle driven by
 // a physical model).
 //
 // Reference point: the centre of the rear axle, the same origin as car-mesh.js. Heading is
@@ -17,13 +18,22 @@ export const STEP = 1 / 60;
 export const VEHICLE = Object.freeze({
   wheelbase: 2.8,                    // m, matches CAR.wheelbase
   maxSteer: 35 * Math.PI / 180,      // rad at the wheels
-  steerRate: 60 * Math.PI / 180,     // rad/s: lock to lock (70°) in about 1.2 s
-  throttleAccel: 3,                  // m/s² at full throttle
+  steerRate: 120 * Math.PI / 180,    // rad/s: lock to lock (70°) in about 0.6 s
+  // Electric drive: full throttle gives the traction limit at low speed and constant power above
+  // power / traction (about 77 km/h), so 0–100 km/h takes about 4 s (David's ask after M3).
+  tractionAccel: 7.5,                // m/s², full throttle below the power limit
+  power: 160,                        // W/kg, full power per kilogram (about 320 kW for 2 t)
+  comfortAccel: 3,                   // m/s², the unit of the speed controller's command
   brakeDecel: 7,                     // m/s² at full brake, the tyre grip limit on dry asphalt
   rolling: 0.12,                     // m/s², rolling resistance (≈ 0.012 g)
   air: 0.00025,                      // 1/m, ½ ρ c_d A / m for a 2 t SUV: 0.031 m/s² at 40 km/h
-  maxSpeed: 25,                      // m/s, a hard cap well above the 40 km/h limit
+  maxSpeed: 200 / 3.6,               // m/s, electronically limited top speed
 });
+
+/** Acceleration at full throttle at speed v (before drag): traction-limited, then power-limited. */
+export function driveAccel(v, p = VEHICLE) {
+  return v > 0 ? Math.min(p.tractionAccel, p.power / v) : p.tractionAccel;
+}
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
@@ -62,7 +72,7 @@ export class Vehicle {
     const throttle = clamp(controls.throttle ?? 0, 0, 1);
     const brake = clamp(controls.brake ?? 0, 0, 1);
     const resist = v0 > 0 ? p.rolling + p.air * v0 * v0 : 0;
-    let a = throttle * p.throttleAccel - brake * p.brakeDecel - resist;
+    let a = throttle * driveAccel(v0, p) - brake * p.brakeDecel - resist;
     if (a < -p.brakeDecel) a = -p.brakeDecel;
 
     // No reversing: if the car stops inside this step, it covers v0² / (2|a|) and stays put.
@@ -129,7 +139,7 @@ export class SpeedController {
     this.lastError = error;
 
     // Feed-forward: the throttle that holds the target speed against rolling and air drag.
-    const ff = target > 0 ? (p.rolling + p.air * target * target) / p.throttleAccel : 0;
+    const ff = target > 0 ? (p.rolling + p.air * target * target) / p.comfortAccel : 0;
     let u = ff + this.kp * error + this.ki * this.integral + this.kd * deriv;
 
     const saturated = (u >= 1 && error > 0) || (u <= -1 && error < 0);
@@ -141,11 +151,12 @@ export class SpeedController {
     // Standing still with a zero target: hold the brake rather than creep.
     if (target <= 0 && speed < 0.05) u = -1;
 
-    // u is in units of full-throttle acceleration (3 m/s²) on both sides, so the gains act the
-    // same way speeding up and slowing down; the controller therefore brakes at most 3 m/s², a
-    // comfortable rate. Harder braking is the safety layer's job (M6), which sets brake directly.
-    if (u >= 0) { out.throttle = u; out.brake = 0; }
-    else { out.throttle = 0; out.brake = -u * p.throttleAccel / p.brakeDecel; }
+    // u is in units of a comfortable 3 m/s² on both sides, so the gains act the same way speeding
+    // up and slowing down whatever the motor can do; the controller therefore accelerates and
+    // brakes at most 3 m/s². Harder braking is the safety layer's job (M6), which sets brake
+    // directly.
+    if (u >= 0) { out.throttle = Math.min(1, u * p.comfortAccel / driveAccel(speed, p)); out.brake = 0; }
+    else { out.throttle = 0; out.brake = -u * p.comfortAccel / p.brakeDecel; }
     return out;
   }
 }

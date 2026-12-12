@@ -9,7 +9,7 @@ import { mulberry32 } from '../noise.js';
 import { rngFor, SALT } from '../world/city.js';
 import { pointAt, SPEED_LIMIT } from '../world/lanes.js';
 import { RoutePlanner } from './route.js';
-import { Vehicle, VEHICLE, STEP } from './vehicle.js';
+import { Vehicle, VEHICLE, STEP, driveAccel } from './vehicle.js';
 import { ExpertDriver } from './expert.js';
 import { CAR, CAR_COLORS as COLORS } from './car-dims.js';
 import { carCorners, overlaps } from './obb.js';
@@ -404,7 +404,7 @@ export class Traffic {
       c.steer = ex.controls.steer;
       if (acc >= 0) {
         const resist = v > 0 ? VEHICLE.rolling + VEHICLE.air * v * v : 0;
-        c.throttle = Math.min(1, (acc + resist) / VEHICLE.throttleAccel); c.brake = 0;
+        c.throttle = Math.min(1, (acc + resist) / driveAccel(v)); c.brake = 0;
       } else { c.throttle = 0; c.brake = Math.min(1, -acc / VEHICLE.brakeDecel); }
       const frontBefore = ex.s + FRONT;
       const before = car.distance;

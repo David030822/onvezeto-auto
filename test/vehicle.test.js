@@ -50,7 +50,7 @@ test('steering is limited to 35° and by the steering rate', () => {
   assert.ok(Math.abs(car.steer - VEHICLE.maxSteer) < 1e-12);
 });
 
-test('full throttle accelerates at about 3 m/s² and the same controls give the same path', () => {
+test('full throttle accelerates at the traction limit and the same controls give the same path', () => {
   const run = () => {
     const rand = mulberry32(42);
     const car = new Vehicle({ x: 10, z: -5, heading: 1 });
@@ -67,7 +67,16 @@ test('full throttle accelerates at about 3 m/s² and the same controls give the 
   const car = new Vehicle();
   for (let i = 0; i < 60; i++) car.step({ throttle: 1 });
   console.log(`  speed after 1 s at full throttle: ${car.speed.toFixed(3)} m/s`);
-  assert.ok(car.speed > 2.8 && car.speed < 3);
+  assert.ok(car.speed > 7.3 && car.speed < 7.5);
+});
+
+test('electric drive: 0–100 km/h in about 4 s, top speed 200 km/h', () => {
+  const car = new Vehicle();
+  let t = 0, t100 = null;
+  while (t < 120) { car.step({ throttle: 1 }); t += STEP; if (t100 === null && car.speed >= 100 / 3.6) t100 = t; }
+  console.log(`  0–100 km/h ${t100.toFixed(2)} s, top speed ${(car.speed * 3.6).toFixed(1)} km/h`);
+  assert.ok(t100 > 3.7 && t100 < 4.3);
+  assert.ok(car.speed * 3.6 > 190 && car.speed * 3.6 <= 210);
 });
 
 test('speed controller: 0 → 11.1 m/s within 6 s, overshoot under 0.3 m/s, holds the speed', () => {
@@ -101,4 +110,22 @@ test('vehicle.js does not import three', async () => {
   const { readFile } = await import('node:fs/promises');
   const src = await readFile(new URL('../src/sim/vehicle.js', import.meta.url), 'utf8');
   assert.ok(!/from\s+['"]three/.test(src));
+});
+
+test('manual keys: holding right at 30 km/h turns 90° on a radius under 10 m', async () => {
+  globalThis.window ??= { addEventListener() {} };
+  const { DriveKeys } = await import('../src/ui/drive-keys.js');
+  const keys = new DriveKeys();
+  keys.keys.add('arrowright');
+  const car = new Vehicle({ speed: 30 / 3.6 });
+  let t = 0;
+  while (car.heading < Math.PI / 2 && t < 10) {
+    const c = keys.update(car.speed, VEHICLE);
+    c.throttle = car.speed < 30 / 3.6 ? 0.3 : 0;      // hold the speed
+    car.step(c); t += STEP;
+  }
+  // After a quarter turn from heading east, x is how far the car went before it was heading south.
+  console.log(`  90° in ${t.toFixed(2)} s, ${car.x.toFixed(1)} m along, ${car.z.toFixed(1)} m across`);
+  assert.ok(car.heading >= Math.PI / 2);
+  assert.ok(car.x < 12 && car.z < 12, 'a town corner, not a sweeping curve');
 });
