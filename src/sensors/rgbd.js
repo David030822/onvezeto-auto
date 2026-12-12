@@ -110,6 +110,9 @@ export class RGBDCamera {
     }
   }
 
+  /** The camera's world matrix (column-major), so the camera can be passed as a frame (frame.js). */
+  get matrix() { return this.camera.matrixWorld.elements; }
+
   /** Colour of pixel (x, y) with y measured from the top; returns index into this.rgba. */
   pixelIndex(x, y) { return ((this.height - 1 - y) * this.width + x) * 4; }
 

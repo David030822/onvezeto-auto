@@ -35,3 +35,15 @@ export function tinySpec(classes, k1 = 8, k2 = 16) {
     head: { type: 'softmax' },
   };
 }
+
+/** The drone's whole detector module (windows, patches, labels, detect), three.js stubbed. */
+export async function loadDroneDetector() {
+  const src = readFileSync(join(refDir, 'detector.js'), 'utf8');
+  const line = "import * as THREE from 'three';";
+  if (!src.includes(line)) throw new Error('detector.js import line changed; update the stub');
+  // Vector3 is the only class detect() constructs; a plain object is enough for toWorld below.
+  const stubbed = src.replace(line, 'const THREE = new Proxy({}, { get: () => class { constructor() { this.x = 0; this.y = 0; this.z = 0; } } });');
+  const file = join(mkdtempSync(join(tmpdir(), 'detector-')), 'detector.js');
+  writeFileSync(file, stubbed);
+  return import(pathToFileURL(file).href);
+}
