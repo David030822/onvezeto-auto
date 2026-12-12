@@ -11,7 +11,7 @@ import { pointAt, SPEED_LIMIT } from '../world/lanes.js';
 import { RoutePlanner } from './route.js';
 import { Vehicle, VEHICLE, STEP } from './vehicle.js';
 import { ExpertDriver } from './expert.js';
-import { CAR } from './car-dims.js';
+import { CAR, CAR_COLORS as COLORS } from './car-dims.js';
 import { carCorners, overlaps } from './obb.js';
 
 /** Intelligent Driver Model (Treiber, Hennecke and Helbing 2000), town-traffic parameters. */
@@ -37,8 +37,6 @@ export const TRAFFIC = Object.freeze({
 const FRONT = CAR.length - CAR.rearOverhang;   // rear axle to front bumper
 const BACK = CAR.rearOverhang;                 // rear axle to rear bumper
 
-// Car colours for the traffic: muted, so the lamps and the ego car stand out.
-export const COLORS = [0xb9bdc0, 0x2d3236, 0x8a2f2a, 0x2f4f78, 0xd8d6cf, 0x5d6b4a, 0x8c7a5b, 0x4a4f5c];
 
 /**
  * Connector conflicts per junction. Two connectors conflict if a car on one can touch a car on the

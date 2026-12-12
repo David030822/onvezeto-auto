@@ -31,33 +31,41 @@ export class TrafficMesh {
     this.c = new THREE.Color();
   }
 
-  /** Places every car: agents with { vehicle, spin, record.color }. */
-  update(agents) {
+  /**
+   * Places every car: moving agents ({ vehicle, spin, record.color }) first, then parked car
+   * records ({ x, y, z, heading, color }), which never move but share the same instances.
+   */
+  update(agents, parked = []) {
     let n = 0;
-    const hz = CAR.track / 2;
     for (const a of agents) {
       if (a.external) continue;
-      const car = a.vehicle;
-      this.q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, -car.heading);
-      this.body.compose(this.v.set(car.x, 0, car.z), this.q, this.one);
-      this.panels.setMatrixAt(n, this.body);
-      this.trim.setMatrixAt(n, this.body);
-      if (this.colors[n] !== a.record.color + 1) {
-        this.colors[n] = a.record.color + 1;
-        this.panels.setColorAt(n, this.c.setHex(a.record.color));
-        if (this.panels.instanceColor) this.panels.instanceColor.needsUpdate = true;
-      }
-      for (let w = 0; w < 4; w++) {
-        const front = w < 2;
-        this.e.set(0, front ? -car.steer : 0, -a.spin, 'YXZ');      // steer about y, then spin about z
-        this.q.setFromEuler(this.e);
-        this.local.compose(this.v.set(front ? CAR.wheelbase : 0, CAR.wheelRadius, w % 2 ? hz : -hz), this.q, this.one);
-        this.wheels.setMatrixAt(n * 4 + w, this.m.multiplyMatrices(this.body, this.local));
-      }
-      n++;
+      n = this.place(n, a.vehicle.x, 0, a.vehicle.z, a.vehicle.heading, a.vehicle.steer, a.spin, a.record.color);
     }
+    for (const p of parked) n = this.place(n, p.x, p.y, p.z, p.heading, 0, 0, p.color);
     this.panels.count = this.trim.count = n;
     this.wheels.count = n * 4;
     for (const mesh of this.meshes) mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Writes car n's body and wheel matrices; returns n + 1. */
+  place(n, x, y, z, heading, steer, spin, color) {
+    const hz = CAR.track / 2;
+    this.q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, -heading);
+    this.body.compose(this.v.set(x, y, z), this.q, this.one);
+    this.panels.setMatrixAt(n, this.body);
+    this.trim.setMatrixAt(n, this.body);
+    if (this.colors[n] !== color + 1) {
+      this.colors[n] = color + 1;
+      this.panels.setColorAt(n, this.c.setHex(color));
+      if (this.panels.instanceColor) this.panels.instanceColor.needsUpdate = true;
+    }
+    for (let w = 0; w < 4; w++) {
+      const front = w < 2;
+      this.e.set(0, front ? -steer : 0, -spin, 'YXZ');      // steer about y, then spin about z
+      this.q.setFromEuler(this.e);
+      this.local.compose(this.v.set(front ? CAR.wheelbase : 0, CAR.wheelRadius, w % 2 ? hz : -hz), this.q, this.one);
+      this.wheels.setMatrixAt(n * 4 + w, this.m.multiplyMatrices(this.body, this.local));
+    }
+    return n + 1;
   }
 }

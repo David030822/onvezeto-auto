@@ -150,7 +150,7 @@ function stepCar(dt) {
     spin += (vehicle.distance - before) / CAR.wheelRadius;
     if (traffic) traffic.step(simClock);
   }
-  if (traffic) trafficMesh.update(traffic.agents);
+  if (trafficMesh) trafficMesh.update(traffic ? traffic.agents : [], world.parked);
   car.setPose(vehicle.x, vehicle.z, vehicle.heading);
   car.setWheels(vehicle.steer, spin);
   const s = state.car;
@@ -260,12 +260,15 @@ function placeSignals() {
 // junction user, driven by its own expert (it learns to wait for them in M3.6).
 let traffic = null, trafficMesh = null;
 function placeTraffic() {
-  if (!CARS) return;
-  traffic = new Traffic(world.lanes, lights, seed, { count: CARS, ego: { vehicle, expert } });
-  trafficMesh = new TrafficMesh(makeSolidMaterial(), rngFor(seed, SALT.traffic), traffic.objects.length);
+  // Parked cars (M3.3) share the traffic's instanced meshes; they are laid out with the city.
+  if (CARS) traffic = new Traffic(world.lanes, lights, seed, { count: CARS, ego: { vehicle, expert } });
+  const moving = traffic ? traffic.objects.length : 0;
+  trafficMesh = new TrafficMesh(makeSolidMaterial(), rngFor(seed, SALT.traffic), moving + world.parked.length);
   for (const m of trafficMesh.meshes) world.group.add(m);
-  trafficMesh.update(traffic.agents);
-  $('st-cars').textContent = String(traffic.objects.length);
+  trafficMesh.update(traffic ? traffic.agents : [], world.parked);
+  $('st-cars').textContent = `${moving} + ${world.parked.length}`;
+  state.parkedCar = (i) => { const r = world.parked[i]; return { x: r.x, z: r.z, heading: r.heading }; };
+  if (!traffic) return;
   state.traffic = traffic.stats();
   state.trafficCar = (i) => { const r = traffic.objects[i]; return { x: r.x, z: r.z, heading: r.heading, speed: r.speed }; };
 }

@@ -11,6 +11,7 @@ import { buildLaneOverlay } from './lane-debug.js';
 import { layoutBuildings, buildBuildingMesh, buildingSummary } from './buildings.js';
 import { layoutGreenery, buildGreeneryMeshes, greenerySummary } from './greenery.js';
 import { layoutMarkings, buildMarkingMesh, markingSummary } from './markings.js';
+import { layoutParking, parkingSummary } from './parking.js';
 
 const SKY = 0xbfdcf2;
 export const FOG_NEAR = 150, FOG_FAR = 800;
@@ -21,10 +22,11 @@ export function createCityWorld(seed, { showLanes = false } = {}) {
   const markings = layoutMarkings(city);
   const built = layoutBuildings(city);
   const green = layoutGreenery(city, built, markings.crossings);
+  const parking = layoutParking(city, green.objects, markings.crossings);
   const group = new THREE.Group();
   const solid = makeSolidMaterial();
 
-  const roads = buildRoadMesh(city, solid, { parks: built.parks, paths: green.paths });
+  const roads = buildRoadMesh(city, solid, { parks: built.parks, paths: green.paths, bays: parking.bays });
   group.add(roads.mesh);
   const paint = buildMarkingMesh(city, markings);
   group.add(paint.mesh);
@@ -50,9 +52,9 @@ export function createCityWorld(seed, { showLanes = false } = {}) {
   group.add(sun);
 
   return {
-    group, city, lanes, laneOverlay, crossings: markings.crossings, buildings: built.buildings, parks: built.parks, objects: green.objects, seed,
+    group, city, lanes, laneOverlay, crossings: markings.crossings, buildings: built.buildings, parks: built.parks, objects: green.objects, parked: parking.cars, bays: parking.bays, seed,
     summary: {
-      ...citySummary(city), ...laneSummary(lanes), ...markingSummary(markings), ...buildingSummary(built), ...greenerySummary(green),
+      ...citySummary(city), ...laneSummary(lanes), ...markingSummary(markings), ...buildingSummary(built), ...greenerySummary(green), ...parkingSummary(parking),
       triangles: roads.triangles + paint.triangles + houses.triangles + trees.triangles,
     },
     background: new THREE.Color(SKY),
