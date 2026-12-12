@@ -92,7 +92,7 @@ export class SensorRig {
    * @returns {string|null} the name of a camera whose new image arrived in this call
    */
   update(t, car) {
-    let arrived = null;
+    let arrived = null, inFlight = false;
     for (const name of this.names) {
       const cam = this.cams[name];
       if (!cam.pending) continue;
@@ -100,12 +100,14 @@ export class SensorRig {
       if (cam.poll()) {
         this._done(name, t0, t);
         arrived = name;
-      }
+      } else inFlight = true;
     }
-    if (t < this.due) return arrived;
+    // One capture in flight at a time, whichever camera: a GPU that cannot keep up then delivers
+    // fewer images instead of falling further behind. On the GitHub runner's software GPU, two
+    // captures in flight built up seconds of queued work and stalled the main view as well.
+    if (inFlight || t < this.due) return arrived;
     const name = this.names[this.next];
     const cam = this.cams[name];
-    if (cam.pending) return arrived;                        // still in flight: skip, do not queue
     this.due = Math.max(t, this.due + 1 / (this.rate * this.names.length));
     this.next = (this.next + 1) % this.names.length;
     const f = this.frames[name], p = f.pending;
