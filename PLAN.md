@@ -193,7 +193,7 @@ frame rate measured.
 bicycle-model physics, chase and cockpit cameras, route planner on the lane graph, expert driver
 (pure pursuit on the lane centre-line with a speed profile for curves).
 *Exit:* ten simulated minutes in an empty city with lateral error under 0.6 m throughout.
-*Measured* on 2026-12-11 (`npm run sim`, `test/harness.test.js`, Node 22 in a cloud container):
+*Measured* on 2026-12-11 (`npm run sim -- empty`, `test/harness.test.js`, Node 22 in a cloud container):
 on seeds 1–5 and 2026, ten simulated minutes each, the worst lateral error (rear axle to route)
 is **0.226 m** on every seed, p95 0.15–0.17 m, mean 0.023–0.028 m. Each run covers 5.3–5.4 km
 through 44–51 junctions and 7–8 completed trips at a mean 32 km/h, top 39.3 km/h (limit 40).
@@ -206,6 +206,15 @@ pedestrians with a jointed skeleton and a forward-kinematics walk cycle, crossin
 collision detection and an event log.
 *Exit:* thirty simulated minutes with 30 cars and 50 pedestrians: no gridlock, and the expert
 drives with 0 collisions and 0 red-light violations.
+*Measured* on 2026-12-12 (`npm run sim`, `test/soak.test.js`, Node 22 in a cloud container):
+thirty simulated minutes with 30 cars, 60 parked cars and 50 pedestrians on seeds 1–5 and 2026.
+The expert has **0 collisions and 0 red-light runs** and 0 near misses on every seed. It covers
+9.8–11.7 km in 12–17 trips with lateral error at most 0.223 m. The other agents also have 0
+collisions and 0 red runs. Near misses (time to collision under 1 s) number 4–14 per run, all
+between traffic cars. There is **no gridlock**: the longest standstill other than at a red light,
+or in the queue behind one, is 15–21 s, against a 60 s threshold. The longest stop at a red is
+60 s. Traffic averages 20.4–22.2 km/h. The full city runs at about 220–240× real time. In the
+browser it takes 24 draw calls: lights, cars and pedestrians are instanced.
 
 **M4 — Perception.** Camera rig, self-labelled dataset, six-class detector in a worker, tracker,
 top-down grid, HUD boxes and a "what the AI sees" panel.
