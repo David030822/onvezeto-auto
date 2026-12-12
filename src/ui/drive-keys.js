@@ -4,9 +4,12 @@
 const KEYS = { up: ['arrowup', 'w'], down: ['arrowdown', 's'], left: ['arrowleft', 'a'], right: ['arrowright', 'd'] };
 
 export class DriveKeys {
-  constructor({ maxLateral = 4, maxSpeed = 50 / 3.6 } = {}) {
-    this.maxLateral = maxLateral;     // m/s²: full key steer is eased off at speed to stay under it
-    this.maxSpeed = maxSpeed;         // m/s: the throttle key does nothing above this (a town car)
+  constructor({ maxLateral = 7.5, maxSpeed = Infinity } = {}) {
+    // m/s²: full key steer is eased off at speed to stay under it. Close to the tyres' grip,
+    // which the kinematic model does not have (vehicle.js); it was 4 before David found corners
+    // impossible to take.
+    this.maxLateral = maxLateral;
+    this.maxSpeed = maxSpeed;         // m/s: the throttle key does nothing above this
     this.keys = new Set();
     this.controls = { steer: 0, throttle: 0, brake: 0 };
     window.addEventListener('keydown', (e) => this.keys.add(e.key.toLowerCase()));
