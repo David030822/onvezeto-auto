@@ -9,6 +9,7 @@
     "dev": "node build.mjs --dev",
     "test": "node --test \"test/**/*.test.js\"",
     "bench:nn": "node bench/nn.mjs",
+    "sim": "node bench/sim.mjs",
     "test:browser": "node build.mjs && node test/browser.mjs"
   },
   "dependencies": {

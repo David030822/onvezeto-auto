@@ -27,8 +27,13 @@ already exists.
   buildings from district noise, parks, street trees and lamps, free camera and minimap. City
   frame rate on David's Mac in `PLAN.md` §4: 120 fps at 1080p (display limit), 8 draw calls,
   RGB-D capture 2.0 ms in the city. Epic #2 is David's to close.
-- **Next: M2** (epic #3), the car and the expert driver. Create its sub-issues from the epic's
-  planned list.
+- 2026-12-11: **M2 work items done** (#38–#43, PRs #44–#49, stacked in that order): own
+  low-poly SUV, bicycle model with a PID speed controller, chase and cockpit cameras (C), route
+  planner with `nextTurn`, expert driver (pure pursuit plus curvature speed profile; M toggles
+  manual driving), fast-forward harness (`npm run sim`). Ten simulated minutes on seeds 1–5 and
+  2026: worst lateral error 0.226 m (limit 0.6 m), numbers in `PLAN.md` §5. Epic #3 is David's
+  to close.
+- **Next: M3** (epic #4), traffic. Create its sub-issues from the epic's planned list.
 - Epics: M0 #1, M1 #2, M2 #3, M3 #4, M4 #5, M5 #6, M6 #7, M7 #8.
 
 ## Rules
@@ -152,6 +157,8 @@ npm run dev            # watch and serve
 npm test               # Node unit tests
 npm run test:browser   # headless Chromium; first run: npx playwright install chromium
 npm run test:browser -- fps   # 20 s frame-rate run of the #fps page (numbers only mean something on a real GPU)
+npm run sim            # expert driver fast-forwarded: 10 simulated minutes on seeds 1–5 and 2026
+                       # (npm run sim -- 60 7 = 60 s on seed 7)
 ```
 
 Hash options: `#w123` seed, `#lanes` lane overlay (also the L key), `#route` planned route overlay, `#bench` network and sensor
