@@ -26,6 +26,8 @@ import { Traffic } from './sim/traffic.js';
 import { TrafficMesh } from './sim/traffic-mesh.js';
 import { Pedestrians } from './sim/pedestrians.js';
 import { PedestrianMesh } from './sim/pedestrian-mesh.js';
+import { EventLog } from './sim/events.js';
+import { CollisionMonitor } from './sim/collisions.js';
 
 const $ = (id) => document.getElementById(id);
 const hash = location.hash || '';
@@ -84,6 +86,8 @@ window.addEventListener('resize', resize);
 // Phase state machine. Tests wait on window.__app.phase: init → world → (training, from M4) → run.
 // ---------------------------------------------------------------------------
 const state = { phase: 'init', seed, fps: 0, config: CONFIG };
+const events = new EventLog();                // M3.5, filled by the referee and the traffic
+let referee = null;
 window.__app = state;
 
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
@@ -153,6 +157,7 @@ function stepCar(dt) {
     spin += (vehicle.distance - before) / CAR.wheelRadius;
     if (traffic) traffic.step(simClock);
     if (people) people.step(simClock, carRecords);
+    if (referee) referee.check(simClock);
   }
   if (people) peopleMesh.update(people.people);
   if (trafficMesh) trafficMesh.update(traffic ? traffic.agents : [], world.parked);
@@ -243,6 +248,7 @@ async function start() {
   placeSignals();
   placeTraffic();
   placePeople();
+  placeReferee();
   setView('chase');
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
@@ -272,7 +278,7 @@ function placeSignals() {
 let traffic = null, trafficMesh = null;
 function placeTraffic() {
   // Parked cars (M3.3) share the traffic's instanced meshes; they are laid out with the city.
-  if (CARS) traffic = new Traffic(world.lanes, lights, seed, { count: CARS, ego: { vehicle, expert } });
+  if (CARS) traffic = new Traffic(world.lanes, lights, seed, { count: CARS, ego: { vehicle, expert }, log: events });
   const moving = traffic ? traffic.objects.length : 0;
   trafficMesh = new TrafficMesh(makeSolidMaterial(), rngFor(seed, SALT.traffic), moving + world.parked.length);
   for (const m of trafficMesh.meshes) world.group.add(m);
@@ -282,6 +288,23 @@ function placeTraffic() {
   if (!traffic) return;
   state.traffic = traffic.stats();
   state.trafficCar = (i) => { const r = traffic.objects[i]; return { x: r.x, z: r.z, heading: r.heading, speed: r.speed }; };
+}
+
+// Collisions, red-light runs and near misses (M3.5): the simulator's referee, for scoring only.
+// window.__app.events is the log; the panel shows its counts.
+function placeReferee() {
+  referee = new CollisionMonitor(events);
+  referee.track(vehicle, 'car', 'ego');
+  if (traffic) for (const a of traffic.agents) if (!a.external) referee.track(a.vehicle, 'car', `car ${a.id}`);
+  world.parked.forEach((r, i) => referee.track(r, 'car', `parked ${i}`, true));
+  if (people) for (const p of people.people) referee.track(p.record, 'person', `person ${p.id}`);
+  state.events = events;
+  events.listeners.push(showEvents);
+  showEvents();
+}
+function showEvents() {
+  const c = events.counts;
+  $('st-events').textContent = `${c.collision} / ${c.red} / ${c.nearMiss}`;
 }
 
 // Pedestrians (M3.4): they look out for every moving car, the ego car included.
