@@ -226,6 +226,7 @@ async function sensorChecks(page) {
   // Top-down grid (M4.6, #75): on a straight lane the left edge line lands in column 14 (1.75 m
   // left of the centre line), within one cell, and the grid is rebuilt as wide images arrive.
   const g = await page.evaluate(() => window.__app.gridProbe());
+  if (!g) { fail('grid: the wide camera never finished its read-back'); return; }
   const best = g.paint.indexOf(Math.max(...g.paint));
   if (!(Math.abs(best - 14) <= 1 && g.paint[best] >= 4)) fail(`grid: paint per column ${g.paint.join(' ')}`);
   if (!(g.ground[14] >= 10 && g.ground[16] >= 10)) fail(`grid: ground per column ${g.ground.join(' ')}`);

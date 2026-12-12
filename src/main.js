@@ -523,7 +523,8 @@ function probeDepth(name, ms) {
 // For the browser test (M4.6): the wide camera on a straight lane, 5 m past its start, at the lane
 // centre; returns how much paint and height each grid column got 4–20 m ahead. The lane's left
 // edge line is 1.75 m to the left: column 14.
-function gridProbe() {
+async function gridProbe() {
+  if (!(await rig.settle('wide'))) return null;
   const lane = world.lanes.lanes.find((l) => l.kind === 'road' && l.length > 45 && Math.abs(Math.sin(l.heading1 - l.heading0)) < 1e-6 && l.stopS > 40);
   const p = pointAt(lane, 5);
   rig.captureAt('wide', p.x, p.z, p.heading);
