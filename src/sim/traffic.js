@@ -126,7 +126,7 @@ export class Traffic {
       heading: vehicle.heading, speed: 0, length: CAR.length, width: CAR.width, color: 0 };
     return { id, vehicle, expert, external, ego, laneIdx: 0, routeRef: expert.route, lane: -1, laneS: 0,
       hold: -1, heldFor: 0, stopped: 0, maxStopped: 0, minGap: Infinity, spin: 0, front: 0, record,
-      stopAt: Infinity, zebraAt: Infinity, redRuns: 0,
+      stopAt: Infinity, zebraAt: Infinity, redRuns: 0, redHeld: false, waitRed: false, stoppedFree: 0, maxStoppedFree: 0,
       controls: { steer: 0, throttle: 0, brake: 0 } };
   }
 
@@ -192,7 +192,7 @@ export class Traffic {
    * Written into `out` to keep the step free of allocation.
    */
   leader(a, out) {
-    out.gap = Infinity; out.speed = 0;
+    out.gap = Infinity; out.speed = 0; out.agent = null;
     const r = a.routeRef;
     for (let k = a.laneIdx; k < r.lanes.length; k++) {
       const base = r.offsets[k] - a.expert.s;       // my rear axle to this lane's start
@@ -204,7 +204,7 @@ export class Traffic {
         const d = base + list[i + 1];               // my rear axle to its rear axle
         if (d <= 0) continue;
         const gap = d - BACK - FRONT;
-        if (gap < out.gap) { out.gap = gap; out.speed = b.vehicle.speed; }
+        if (gap < out.gap) { out.gap = gap; out.speed = b.vehicle.speed; out.agent = b; }
       }
       if (out.gap !== Infinity) break;
     }
@@ -346,7 +346,7 @@ export class Traffic {
     const req = this.requests;
     req.length = 0;
     for (const a of this.agents) {
-      a.stopAt = Infinity;
+      a.stopAt = Infinity; a.redHeld = false;
       const k = this.nextJunction(a);
       if (k < 0) continue;
       const conn = a.routeRef.lanes[k];
@@ -359,7 +359,7 @@ export class Traffic {
       const light = this.lights ? this.lights.signalState(approach.id, t) : null;
       // A car whose front is already over the line carries on.
       if (toLine > 0 && (light === 'red' || (light === 'amber' && toLine > (v * v) / (2 * o.amberDecel)))) {
-        a.stopAt = toLine;
+        a.stopAt = toLine; a.redHeld = true;
         if (a.hold === conn) this.release(a);
         continue;
       }
@@ -415,6 +415,12 @@ export class Traffic {
       a.front = ex.s + FRONT;
       a.stopped = car.speed < 0.1 ? a.stopped + dt : 0;
       if (a.stopped > a.maxStopped) a.maxStopped = a.stopped;
+      // Gridlock watch (M3.7): time stood still for any reason but a red light, its own or that of
+      // the queue it stands in (the queue's state reaches one car further back each step).
+      const l = lead.agent;
+      a.waitRed = a.redHeld || (l !== null && lead.gap < 10 && l.vehicle.speed < 0.1 && l.waitRed);
+      a.stoppedFree = car.speed < 0.1 && !a.waitRed ? a.stoppedFree + dt : 0;
+      if (a.stoppedFree > a.maxStoppedFree) a.maxStoppedFree = a.stoppedFree;
       const rec = a.record;
       rec.x = car.x; rec.z = car.z; rec.heading = car.heading; rec.rot = -car.heading; rec.speed = car.speed;
     }
@@ -440,14 +446,15 @@ export class Traffic {
 
   /** Summary for the page and the tests. */
   stats() {
-    let moving = 0, maxStopped = 0, minGap = Infinity, distance = 0;
+    let moving = 0, maxStopped = 0, maxStoppedFree = 0, minGap = Infinity, distance = 0;
     for (const a of this.agents) {
       if (a.ego) continue;
       if (a.vehicle.speed > 0.1) moving++;
       maxStopped = Math.max(maxStopped, a.maxStopped);
+      maxStoppedFree = Math.max(maxStoppedFree, a.maxStoppedFree);
       minGap = Math.min(minGap, a.minGap);
       distance += a.vehicle.distance;
     }
-    return { cars: this.objects.length, moving, redRuns: this.redRuns, maxStopped, minGap, distance };
+    return { cars: this.objects.length, moving, redRuns: this.redRuns, maxStopped, maxStoppedFree, minGap, distance };
   }
 }

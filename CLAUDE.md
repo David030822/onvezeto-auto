@@ -33,7 +33,18 @@ already exists.
   manual driving), fast-forward harness (`npm run sim`). Ten simulated minutes on seeds 1–5 and
   2026: worst lateral error 0.226 m (limit 0.6 m), numbers in `PLAN.md` §5. Epic #3 is David's
   to close.
-- **Next: M3** (epic #4), traffic. Create its sub-issues from the epic's planned list.
+- 2026-12-12: **M3 work items done** (#50–#56, PRs #57–#63, stacked in that order):
+  - traffic lights with an all-red phase;
+  - 30 IDM cars with junction slots;
+  - parked cars in sidewalk bays;
+  - 50 pedestrians with a forward-kinematics walk cycle;
+  - collision detection and an event log;
+  - the expert driving in traffic (lights, following, yielding on left turns and at zebras).
+
+  The full city runs headless with `npm run sim`. Thirty simulated minutes on seeds 1–5 and 2026
+  gave no gridlock, and the expert had 0 collisions and 0 red runs; numbers are in `PLAN.md` §5.
+  Epic #4 is David's to close.
+- **Next: M4** (epic #5), perception. Create its sub-issues from the epic's planned list.
 - Epics: M0 #1, M1 #2, M2 #3, M3 #4, M4 #5, M5 #6, M6 #7, M7 #8.
 
 ## Rules
@@ -157,8 +168,10 @@ npm run dev            # watch and serve
 npm test               # Node unit tests
 npm run test:browser   # headless Chromium; first run: npx playwright install chromium
 npm run test:browser -- fps   # 20 s frame-rate run of the #fps page (numbers only mean something on a real GPU)
-npm run sim            # expert driver fast-forwarded: 10 simulated minutes on seeds 1–5 and 2026
-                       # (npm run sim -- 60 7 = 60 s on seed 7)
+npm run sim            # full city fast-forwarded (lights, 30 cars, parked cars, 50 pedestrians,
+                       # the expert): 30 simulated minutes on seeds 1–5 and 2026, the M3 exit run
+                       # (npm run sim -- 60 7 = 60 s on seed 7; npm run sim -- empty = the M2
+                       # run, the expert alone for 10 minutes)
 ```
 
 Hash options: `#w123` seed, `#lanes` lane overlay (also the L key), `#route` planned route overlay, `#lights` signal states on the minimap, `#cars12` number of other cars (default 30, `#cars0` none), `#people20` pedestrians (default 50), `#bench` network and sensor

@@ -117,6 +117,8 @@ export async function runCity({ seed, seconds, cars = 30, people = 50, parked = 
   }
   const wall = (now() - t0) / 1000;
   const egoEvents = log.list.filter((e) => e.agents.includes('ego'));
+  const stats = traffic.stats();
+  const others = log.list.filter((e) => !e.agents.includes('ego'));
   return {
     seed, seconds, log, traffic, walkers,
     ego: {
@@ -127,9 +129,29 @@ export async function runCity({ seed, seconds, cars = 30, people = 50, parked = 
       trips: expert.tripEnds.filter((s) => s <= expert.s).length,
       distance: car.distance,
       maxStopped: traffic.ego.maxStopped,
+      maxStoppedFree: traffic.ego.maxStoppedFree,
     },
-    stats: traffic.stats(),
+    stats,
     counts: { ...log.counts },
+    others: {
+      collisions: others.filter((e) => e.type === 'collision').length,
+      redRuns: others.filter((e) => e.type === 'red').length,
+    },
+    // Gridlock (#56): any car, the ego car included, standing for over 60 s other than at a red
+    // light or in the queue behind one.
+    longestFreeStop: Math.max(stats.maxStoppedFree, traffic.ego.maxStoppedFree),
+    gridlock: Math.max(stats.maxStoppedFree, traffic.ego.maxStoppedFree) > 60,
+    meanTrafficSpeed: stats.distance / Math.max(1, stats.cars) / seconds,
     speedup: seconds / wall,
   };
+}
+
+/** One line per full-city run, for the console and the PR. */
+export function formatCityRun(r) {
+  const e = r.ego;
+  return `seed ${String(r.seed).padStart(4)}: ${(r.seconds / 60).toFixed(0)} min, ${r.stats.cars} cars, ${r.walkers ? r.walkers.people.length : 0} people | ` +
+    `ego ${(e.distance / 1000).toFixed(2)} km, ${e.trips} trips, collisions ${e.collisions}, red ${e.redRuns}, near misses ${e.nearMisses}, lateral max ${e.maxLateral.toFixed(3)} m | ` +
+    `others: collisions ${r.others.collisions}, red ${r.others.redRuns}, near misses ${r.counts.nearMiss - e.nearMisses} | ` +
+    `traffic mean ${(r.meanTrafficSpeed * 3.6).toFixed(1)} km/h, longest stop ${r.stats.maxStopped.toFixed(0)} s, outside a red ${r.longestFreeStop.toFixed(0)} s${r.gridlock ? ' GRIDLOCK' : ''} | ` +
+    `${Math.round(r.speedup)}× real time`;
 }
