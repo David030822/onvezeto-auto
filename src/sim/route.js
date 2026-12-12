@@ -183,3 +183,42 @@ function pointOn(lane, s) {
   const f = lane.length > 0 ? s / lane.length : 0;
   return { x: ax + (bx - ax) * f, z: az + (bz - az) * f };
 }
+
+/**
+ * Projects (x, z) onto the route near sHint: the route distance of the closest point and the
+ * signed lateral offset (positive = right of the direction of travel). Only the stretch from
+ * `back` m behind to `ahead` m ahead of sHint is searched, so a route that passes the same place
+ * twice cannot make the car jump to the other pass, and the cost per call stays small.
+ */
+export function projectOnRoute(route, x, z, sHint, out = { s: 0, lateral: 0 }, back = 5, ahead = 15) {
+  const { xs, zs, cum } = route;
+  const n = cum.length;
+  let lo = 1, hi = n - 1;                                   // first segment ending past sHint - back
+  const s0 = sHint - back;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (cum[m] < s0) lo = m + 1; else hi = m; }
+  let best = Infinity;
+  for (let i = lo; i < n && cum[i - 1] <= sHint + ahead; i++) {
+    const ax = xs[i - 1], az = zs[i - 1], vx = xs[i] - ax, vz = zs[i] - az;
+    const len2 = vx * vx + vz * vz;
+    const f = len2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / len2)) : 0;
+    const px = ax + vx * f, pz = az + vz * f;
+    const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+    if (d2 < best) {
+      best = d2;
+      out.s = cum[i - 1] + f * (cum[i] - cum[i - 1]);
+      // Right of travel is (−vz, vx) in this frame (x east, z south): the sign of the cross product.
+      const len = Math.sqrt(len2) || 1;
+      out.lateral = ((x - px) * -vz + (z - pz) * vx) / len;
+    }
+  }
+  return out;
+}
+
+/**
+ * A route followed by the next one, which starts where the first ends. Distances along the first
+ * route are unchanged, so a driver following it keeps its place.
+ */
+export function joinRoutes(graph, a, b) {
+  const ids = a.lanes.concat(b.lanes.slice(1));
+  return buildRoute(graph, ids, a.startS, b.to.s);
+}
