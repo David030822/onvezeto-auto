@@ -188,6 +188,26 @@ try {
     console.log('screenshot shot-route.png');
     await routePage.close();
 
+    // #lights (M3.1, #50): signal lamps change colour as the cycles run, and the minimap shows them.
+    const { page: lightPage, app: lightApp } = await open(`${base}#lights`, 'lights');
+    const lc = lightApp && lightApp.lights && lightApp.lights.count;
+    if (!lc || !(lc.vehicle > 0 && lc.pedestrian > 0)) fail(`lights: no signals (${JSON.stringify(lc)})`);
+    const post = await lightPage.evaluate(() => window.__app.signalPost());
+    // Look at a signal post from 14 m up the street it controls, at eye height.
+    await lightPage.evaluate((p) => window.__app.view([p.x - Math.cos(p.heading) * 14, 2.5, p.z - Math.sin(p.heading) * 14], [p.x, 3, p.z]), post);
+    const sums = [], times = [];
+    for (let i = 0; i < 6; i++) {
+      sums.push(await lightPage.evaluate(() => window.__app.lampChecksum()));
+      times.push(await lightPage.evaluate(() => window.__app.lights.t));
+      if (i === 0) { await lightPage.waitForTimeout(300); await lightPage.screenshot({ path: 'shot-lights.png' }); }
+      await lightPage.waitForTimeout(1500);
+    }
+    const distinct = new Set(sums.map((v) => v.toFixed(4))).size;
+    if (distinct < 2) fail(`lights: lamp colours did not change over ${(times[5] - times[0]).toFixed(1)} simulated s`);
+    const dc = await lightPage.evaluate(() => window.__app.drawCalls);
+    console.log(`lights: ${lc.vehicle} vehicle and ${lc.pedestrian} pedestrian signals, ${lc.lamps} lamps; ${distinct} distinct lamp states over ${(times[5] - times[0]).toFixed(1)} simulated s; ${dc} draw calls; screenshot shot-lights.png`);
+    await lightPage.close();
+
     // The epic's five seeds (M1.7, #29): each generates and renders without errors.
     for (const sd of [1, 2, 3, 4, 5]) {
       const { page: p, app: a } = await open(`${base}#w${sd}`, `seed ${sd}`);
