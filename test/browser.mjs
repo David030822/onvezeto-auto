@@ -129,8 +129,15 @@ async function carViewChecks(page) {
   r = await read();
   if (r.view !== 'chase') fail(`car views: C from free gave ${r.view}, expected chase`);
 
-  const moved = Math.hypot(r.x - start.x, r.z - start.z);
-  if (!(moved > 5)) fail(`car views: the car moved only ${moved.toFixed(2)} m in 10 s`);
+  // Since M3.6 the expert waits for lights and traffic, and a slow software renderer runs few
+  // simulation steps per second, so give it up to a minute more to get going.
+  let moved = Math.hypot(r.x - start.x, r.z - start.z);
+  if (!(moved > 5)) {
+    await page.waitForFunction(([x, z]) => Math.hypot(window.__app.car.x - x, window.__app.car.z - z) > 5, [start.x, start.z], { timeout: 60000 }).catch(() => {});
+    r = await read();
+    moved = Math.hypot(r.x - start.x, r.z - start.z);
+  }
+  if (!(moved > 5)) fail(`car views: the car moved only ${moved.toFixed(2)} m`);
   // The expert (M2.5, #42) drives by default and stays on its route; M hands the wheel over.
   const ex = await page.evaluate(() => ({ driver: window.__app.driver, ...window.__app.car }));
   if (ex.driver !== 'expert') fail(`expert: page starts with driver ${ex.driver}`);
