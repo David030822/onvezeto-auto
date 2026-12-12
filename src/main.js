@@ -36,6 +36,8 @@ import { collectDataset, newDataset, packDataset, trainPerception, DATASET, TRAI
 import { PerceptionRunner } from './perception/runner.js';
 import { perceptionNet } from './perception/net.js';
 import perceptionWorkerCode from 'worker:./perception/worker.js';
+import { Tracker } from './perception/tracker.js';
+import { EgoGrid, GRID, CH } from './perception/grid.js';
 import { mulberry32 } from './noise.js';
 import { CLASSES } from './perception/classes.js';
 
@@ -221,6 +223,13 @@ function loop(now) {
   if (rig) {
     const arrived = rig.update(now / 1000, vehicle);       // after the main view, so it is never late
     if (arrived && runner) runner.submit(arrived, rig.cams[arrived], rig.frames[arrived]);
+    // The top-down grid (M4.6) is rebuilt from each new wide image, around the car as it is now.
+    if (arrived === 'wide') {
+      grid.clear();
+      grid.paintFrame(rig.cams.wide, vehicle);
+      if (runner) grid.paintTracks(tracker.confirmed(now / 1000, confirmedNow), vehicle);
+      gridFrames++;
+    }
   }
   if (now - mapT > CONFIG.minimapInterval) {
     mapT = now;
@@ -342,6 +351,11 @@ function placeTraffic() {
 // worker in two rounds, then drive with detection running in one worker per camera. Until the
 // weights are bundled (M5), perception runs only after #train.
 let runner = null;
+// Tracker (M4.5) and grid (M4.6): detections from both cameras become tracks with velocities, and
+// the grid is what the driving network will see in M5.
+const tracker = new Tracker(), grid = new EgoGrid(), confirmedNow = [];
+let gridFrames = 0;
+state.grid = () => ({ size: GRID.size, channels: GRID.channels, frames: gridFrames, ms: +grid.ms.toFixed(2), data: Array.from(grid.data) });
 async function runTraining() {
   state.phase = 'collect';
   const views = QUICK ? DATASET.quickViews : DATASET.views;
@@ -369,6 +383,7 @@ async function runTraining() {
   const { weights, report } = await trainPerception(ctx, runner, { seed, views, epochs, net });
   if (ticking) { ticking = false; tickMs += performance.now() - tickStart; }
   report.mainFpsWhileTraining = +((ticks * 1000) / Math.max(1, tickMs)).toFixed(1);
+  runner.onDetections = (name, hits, lane) => tracker.update(hits, lane.pose.t);
   await runner.load(weights);
   state.perception = { report: summarise(report), live: {} };
   state.phase = 'world';
@@ -432,6 +447,7 @@ function placeSensors() {
     sensorFrames[name] = 0;
   }
   state.sensorProbe = sensorProbe;
+  state.gridProbe = gridProbe;
   state.sensorImage = sensorImage;
   state.sensorNearest = (name = 'wide') => rig.cams[name].depth.reduce((m, d) => Math.min(m, d), Infinity);
 }
@@ -454,6 +470,7 @@ function sensorImageOf(cam) {
 function sensorStats(ms) {
   if (runner && runner.ready) {
     const p = state.perception.live;
+    p.tracks = tracker.confirmed(null, confirmedNow).length;
     for (const name of runner.cameras) {
       const l = runner.lanes[name], q = p[name] || (p[name] = {});
       q.hz = +(((l.done - (q.done || 0)) * 1000) / ms).toFixed(1);
@@ -502,6 +519,18 @@ function probeDepth(name, ms) {
   errs.sort((a, b) => a - b);
   return { name, ms: +ms.toFixed(2), rays: errs.length, within: errs.filter((e) => e < 0.5).length,
     median: +(errs[errs.length >> 1] || 0).toFixed(3), worst: +(errs[errs.length - 1] || 0).toFixed(3), sky, skyOk };
+}
+// For the browser test (M4.6): the wide camera on a straight lane, 5 m past its start, at the lane
+// centre; returns how much paint and height each grid column got 4–20 m ahead. The lane's left
+// edge line is 1.75 m to the left: column 14.
+function gridProbe() {
+  const lane = world.lanes.lanes.find((l) => l.kind === 'road' && l.length > 45 && Math.abs(Math.sin(l.heading1 - l.heading0)) < 1e-6 && l.stopS > 40);
+  const p = pointAt(lane, 5);
+  rig.captureAt('wide', p.x, p.z, p.heading);
+  const g = new EgoGrid();
+  g.paintFrame(rig.cams.wide, p);
+  const cols = (ch) => Array.from({ length: GRID.size }, (_, c) => { let s = 0; for (let r = 8; r <= 24; r++) s += g.at(r, c, ch); return +s.toFixed(2); });
+  return { lane: lane.id, ms: +g.ms.toFixed(2), paint: cols(CH.paint), height: cols(CH.height), ground: cols(CH.ground) };
 }
 function isShown(o) { for (; o; o = o.parent) if (!o.visible) return false; return true; }
 
