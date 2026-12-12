@@ -448,6 +448,7 @@ function placeSensors() {
   }
   state.sensorProbe = sensorProbe;
   state.gridProbe = gridProbe;
+  state.rigCapture = () => rig.lastCapture;
   state.sensorImage = sensorImage;
   state.sensorNearest = (name = 'wide') => rig.cams[name].depth.reduce((m, d) => Math.min(m, d), Infinity);
 }
