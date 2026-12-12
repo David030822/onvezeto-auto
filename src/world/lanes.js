@@ -9,7 +9,8 @@
 // graph, so a route is simply a list of lane ids, each followed by one of its `next`.
 import { DIMS } from './city.js';
 
-export const SPEED_LIMIT = 40 / 3.6;          // m/s (PLAN.md §4)
+/** The highest posted limit (the ring road, city.js LIMITS), m/s. Each lane has its own `speed`. */
+export const SPEED_LIMIT = 70 / 3.6;
 /** Stop line distance before the end of a lane that enters a junction. The zebra lies between. */
 export const STOP_BACK = 5;
 const CURVE_STEPS = 16;                       // a quarter turn in steps of about 6°
@@ -63,6 +64,7 @@ export function buildLaneGraph(city) {
         Object.assign(lane, {
           from: a.id, to: b.id, street: st.id, index: k, arm,
           signal: b.signal,
+          speed: st.limit / 3.6,                 // m/s, the street's posted limit
           // Stop line only where the lane enters a junction with a choice (not at a ring corner).
           stopS: b.armCount >= 3 ? lane.length - STOP_BACK : null,
         });
@@ -107,7 +109,8 @@ export function buildLaneGraph(city) {
           // stored headings are the exact tangents, which equal the headings of the road lanes.
           c.heading0 = a.heading1; c.heading1 = b.heading0;
           Object.assign(c, { from: from.id, to: to.id, node: node.id, turn, street: -1, index: -1,
-            signal: node.signal, stopS: null, left: -1, right: -1 });
+            signal: node.signal, stopS: null, left: -1, right: -1,
+            speed: Math.min(a.speed, b.speed) });        // through a junction: the lower of the two
           lanes.push(c);
           ids.push(c.id);
           link(p, c.id); link(c.id, q);

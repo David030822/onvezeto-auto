@@ -176,6 +176,11 @@ async function trafficChecks(page) {
   if (!(ppl && ppl.count === 50 && ppl.walking > 0)) fail(`people: ${JSON.stringify(ppl)}`);
   else if (ppl.redStarts !== 0) fail(`people: ${ppl.redStarts} started crossing on red`);
   else console.log(`people: ${ppl.count} pedestrians, ${ppl.walking} walking, ${ppl.onZebra} on zebras, ${ppl.redStarts} red starts`);
+  // Speed limits (#65): signs for every limit, and the panel shows the one the car is under.
+  const lim = await page.evaluate(() => ({ signs: window.__app.signs, shown: document.getElementById('st-limit').textContent }));
+  if (!(lim.signs && lim.signs.count > 100 && lim.signs.limits.join() === '30,50,70')) fail(`signs: ${JSON.stringify(lim.signs)}`);
+  if (!/^(30|50|70) km\/h$/.test(lim.shown)) fail(`signs: panel shows "${lim.shown}"`);
+  console.log(`signs: ${lim.signs.count} (${lim.signs.limits.join(', ')} km/h), panel "${lim.shown}"`);
   // Event log (M3.5): counts on the panel match window.__app.events.
   const ev = await page.evaluate(() => ({ counts: window.__app.events.counts, list: window.__app.events.list,
     panel: document.getElementById('st-events').textContent }));

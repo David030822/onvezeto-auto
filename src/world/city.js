@@ -37,7 +37,7 @@ export function rngFor(seed, salt) {
   h = Math.imul(h ^ (h >>> 16), 0x7feb352d) >>> 0;
   return mulberry32(h ^ (h >>> 15));
 }
-export const SALT = Object.freeze({ layout: 1, buildings: 2, parks: 3, trees: 4, markings: 5, surface: 6, car: 7, route: 8, lights: 9, traffic: 10, parking: 11, people: 12 });
+export const SALT = Object.freeze({ layout: 1, buildings: 2, parks: 3, trees: 4, markings: 5, surface: 6, car: 7, route: 8, lights: 9, traffic: 10, parking: 11, people: 12, limits: 13 });
 
 const ARMS = ['n', 'e', 's', 'w'];
 const STEP = { n: [0, -1], e: [1, 0], s: [0, 1], w: [-1, 0] };    // grid steps (i along x, j along z)
@@ -48,7 +48,8 @@ const OPPOSITE = { n: 's', s: 'n', e: 'w', w: 'e' };
  * @returns {{
  *   seed: number, dims: typeof DIMS, bounds: {minX:number,maxX:number,minZ:number,maxZ:number},
  *   xs: number[], zs: number[],
- *   streets: {id:number, axis:'x'|'z', pos:number, kind:'street'|'avenue', lanes:number, halfWidth:number}[],
+ *   streets: {id:number, axis:'x'|'z', pos:number, kind:'street'|'avenue', lanes:number, halfWidth:number,
+ *             limit:number (km/h), ring:boolean}[],
  *   nodes: {id:number, i:number, j:number, x:number, z:number, arms:{n:boolean,e:boolean,s:boolean,w:boolean},
  *           armCount:number, kind:'cross'|'tee'|'corner'|'through', hx:number, hz:number, signal:boolean}[],
  *   segments: {id:number, street:number, a:number, b:number, axis:'x'|'z', minX:number, maxX:number, minZ:number, maxZ:number}[],
@@ -201,7 +202,24 @@ export function generateCity(seed, options = {}) {
     minZ: zs[0] - ew[0].halfWidth - outer, maxZ: zs[n] + ew[n].halfWidth + outer,
   };
 
+  assignLimits(streets, xs, zs, seed);
   return { seed, dims: DIMS, bounds, xs, zs, streets, nodes, segments, intersections, blocks, removed };
+}
+
+/** Posted speed limits in km/h (David's choice after M3): 30 and 50 in town, 70 on the ring road. */
+export const LIMITS = Object.freeze({ quiet: 30, town: 50, ring: 70, quietShare: 0.4 });
+
+// Each street gets one limit: the ring road 70, avenues 50, other streets 50 or (seeded, about
+// 40% of them) 30. Its own random stream, so the rest of the layout is unchanged by it.
+function assignLimits(streets, xs, zs, seed) {
+  const rand = rngFor(seed, SALT.limits);
+  const ends = (s) => s.axis === 'z' ? [xs[0], xs[xs.length - 1]] : [zs[0], zs[zs.length - 1]];
+  for (const s of streets) {
+    const ring = ends(s).includes(s.pos);
+    const r = rand();                              // drawn for every street, so the stream is stable
+    s.limit = ring ? LIMITS.ring : s.kind === 'avenue' ? LIMITS.town : r < LIMITS.quietShare ? LIMITS.quiet : LIMITS.town;
+    s.ring = ring;
+  }
 }
 
 // A node is fine with 3–4 arms, or with 2 arms in a straight line. A bend inside the city or a

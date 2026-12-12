@@ -26,12 +26,17 @@ export class ExpertDriver {
    * @param {object} graph  lane graph (lanes.js)
    * @param {import('./route.js').RoutePlanner} planner  gives the next trip when one ends
    */
-  constructor(graph, planner, { params = VEHICLE, opts = EXPERT, limit = SPEED_LIMIT } = {}) {
+  /**
+   * `limitScale` is the share of each lane's posted limit this driver aims for (the other cars
+   * differ a little); `limit` an extra cap over the whole route, m/s.
+   */
+  constructor(graph, planner, { params = VEHICLE, opts = EXPERT, limit = SPEED_LIMIT, limitScale = 1 } = {}) {
     this.graph = graph;
     this.planner = planner;
     this.p = params;
     this.o = opts;
     this.limit = limit;
+    this.limitScale = limitScale;
     this.pid = new SpeedController({ params });
     this.controls = { steer: 0, throttle: 0, brake: 0 };
     this.route = null;
@@ -57,16 +62,20 @@ export class ExpertDriver {
 
   /**
    * Speed profile: at each metre along the route, the speed at which the lateral acceleration in
-   * the curve is lateralAccel (v = √(a / κ)), capped by the limit; then a backward pass so the car
-   * can slow down for each curve at brakeAccel: v_i ≤ √(v_{i+1}² + 2 a Δs).
+   * the curve is lateralAccel (v = √(a / κ)), capped by the posted limit of the lane there (#65);
+   * then a backward pass so the car can slow down for each curve, and for a lower limit ahead, at
+   * brakeAccel: v_i ≤ √(v_{i+1}² + 2 a Δs). So the car is down to a new limit by its sign.
    */
   buildProfile() {
     const r = this.route, o = this.o, step = o.profileStep;
     const n = Math.floor(r.cum[r.cum.length - 1] / step) + 1;
     const v = new Float64Array(n);
-    const cap = this.limit - o.speedMargin;
+    const lanes = this.graph.lanes;
     const a = { x: 0, z: 0, heading: 0 }, b = { x: 0, z: 0, heading: 0 };
+    let li = 0;                                  // lane of the route at this sample
     for (let i = 0; i < n; i++) {
+      while (li + 1 < r.lanes.length && r.offsets[li + 1] <= i * step) li++;
+      const cap = Math.min(this.limit, lanes[r.lanes[li]].speed * this.limitScale) - o.speedMargin;
       // Curvature from the heading change over ±2 m, which spans a few polyline pieces of a turn.
       routePoint(r, i * step - 2, a);
       routePoint(r, i * step + 2, b);
