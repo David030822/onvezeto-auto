@@ -1,0 +1,63 @@
+// The traffic on screen (M3.2): every car in three instanced meshes (body-colour panels tinted
+// per car, the rest of the body, and the wheels), so 30 cars cost three draw calls. Same body as
+// the ego car (car-mesh.js); each wheel is placed by the same joint chain as there, car → pivot
+// (steer) → wheel (spin), multiplied out by hand: forward kinematics.
+import * as THREE from 'three';
+import { makeBodyGeometry, makeWheelGeometry, CAR } from './car-mesh.js';
+
+export class TrafficMesh {
+  constructor(material, rand, capacity) {
+    this.capacity = capacity;
+    const make = (geo, n, name) => {
+      const m = new THREE.InstancedMesh(geo, material, n);
+      m.name = name;
+      m.frustumCulled = false;            // as the drone's instances (CLAUDE.md)
+      m.count = 0;
+      return m;
+    };
+    this.panels = make(makeBodyGeometry(rand, 'panels'), capacity, 'traffic-panels');
+    this.trim = make(makeBodyGeometry(rand, 'trim'), capacity, 'traffic-trim');
+    this.wheels = make(makeWheelGeometry(rand), capacity * 4, 'traffic-wheels');
+    this.meshes = [this.panels, this.trim, this.wheels];
+    this.colors = new Uint32Array(capacity);
+    // Scratch objects, reused every frame.
+    this.body = new THREE.Matrix4();
+    this.local = new THREE.Matrix4();
+    this.m = new THREE.Matrix4();
+    this.q = new THREE.Quaternion();
+    this.e = new THREE.Euler();
+    this.v = new THREE.Vector3();
+    this.one = new THREE.Vector3(1, 1, 1);
+    this.c = new THREE.Color();
+  }
+
+  /** Places every car: agents with { vehicle, spin, record.color }. */
+  update(agents) {
+    let n = 0;
+    const hz = CAR.track / 2;
+    for (const a of agents) {
+      if (a.external) continue;
+      const car = a.vehicle;
+      this.q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, -car.heading);
+      this.body.compose(this.v.set(car.x, 0, car.z), this.q, this.one);
+      this.panels.setMatrixAt(n, this.body);
+      this.trim.setMatrixAt(n, this.body);
+      if (this.colors[n] !== a.record.color + 1) {
+        this.colors[n] = a.record.color + 1;
+        this.panels.setColorAt(n, this.c.setHex(a.record.color));
+        if (this.panels.instanceColor) this.panels.instanceColor.needsUpdate = true;
+      }
+      for (let w = 0; w < 4; w++) {
+        const front = w < 2;
+        this.e.set(0, front ? -car.steer : 0, -a.spin, 'YXZ');      // steer about y, then spin about z
+        this.q.setFromEuler(this.e);
+        this.local.compose(this.v.set(front ? CAR.wheelbase : 0, CAR.wheelRadius, w % 2 ? hz : -hz), this.q, this.one);
+        this.wheels.setMatrixAt(n * 4 + w, this.m.multiplyMatrices(this.body, this.local));
+      }
+      n++;
+    }
+    this.panels.count = this.trim.count = n;
+    this.wheels.count = n * 4;
+    for (const mesh of this.meshes) mesh.instanceMatrix.needsUpdate = true;
+  }
+}

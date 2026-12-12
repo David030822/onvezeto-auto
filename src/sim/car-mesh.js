@@ -18,16 +18,9 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { paint } from '../world/geometry.js';
 
-export const CAR = Object.freeze({
-  length: 4.6,
-  width: 1.9,
-  height: 1.65,
-  wheelbase: 2.8,
-  track: 1.6,
-  wheelRadius: 0.36,
-  wheelWidth: 0.25,
-  rearOverhang: 0.85,         // rear bumper behind the rear axle
-});
+// Dimensions live in car-dims.js so the simulator can use them without three.js.
+import { CAR } from './car-dims.js';
+export { CAR };
 
 const PAINT = { body: 0x3a8f8a, cladding: 0x2b2f33, glass: 0x24313b, light: 0xf2f0e6, tail: 0xc8322e, tyre: 0x1d1f22, hub: 0xaeb4b8 };
 
@@ -45,7 +38,13 @@ function box(x0, y0, z0, x1, y1, z1, shape) {
   return g;
 }
 
-function makeBodyGeometry(rand) {
+/**
+ * The body as one geometry. `only` picks a part for instanced traffic (traffic-mesh.js):
+ * 'panels' (body-colour panels, painted white so an instance colour can tint them) or 'trim'
+ * (everything else, which keeps its own colours).
+ */
+export function makeBodyGeometry(rand, only = null) {
+  const panel = only === 'panels' ? 0xffffff : PAINT.body;
   const front = CAR.length - CAR.rearOverhang;       // front bumper, ahead of the rear axle
   const rear = -CAR.rearOverhang;
   const hw = CAR.width / 2;
@@ -54,7 +53,7 @@ function makeBodyGeometry(rand) {
   // slopes down towards the nose.
   parts.push(paint(box(rear, 0.55, -hw, front, 1.05, hw, (x, y, z) => [
     y > 1 && x > front - 0.01 ? x - 0.3 : y > 1 && x < rear + 0.01 ? x + 0.08 : x, y, z,
-  ]), PAINT.body, 0.06, rand));
+  ]), panel, 0.06, rand));
   // Dark sill between the wheels, and arches over each wheel, a touch wider than the body.
   parts.push(paint(box(0.45, 0.42, -hw - 0.015, CAR.wheelbase - 0.45, 0.6, hw + 0.015), PAINT.cladding, 0.08, rand));
   for (const ax of [0, CAR.wheelbase]) {
@@ -74,16 +73,20 @@ function makeBodyGeometry(rand) {
     return [nx, y, z * 0.92];
   }), PAINT.glass, 0.05, rand));
   // Roof panel in body colour, on top of the glass, reaching back to the tailgate.
-  parts.push(paint(box(c0 + 0.12, CAR.height - 0.04, -hw + 0.16, c1 - 0.82, CAR.height, hw - 0.16), PAINT.body, 0.04, rand));
+  parts.push(paint(box(c0 + 0.12, CAR.height - 0.04, -hw + 0.16, c1 - 0.82, CAR.height, hw - 0.16), panel, 0.04, rand));
   // Light bars: a full-width strip across the nose and the tail.
   parts.push(paint(box(front - 0.02, 0.9, -hw + 0.1, front + 0.015, 0.97, hw - 0.1), PAINT.light, 0.02, rand));
   parts.push(paint(box(rear - 0.015, 0.92, -hw + 0.1, rear + 0.02, 0.99, hw - 0.1), PAINT.tail, 0.02, rand));
-  const geo = mergeGeometries(parts);
+  const keep = only === null ? parts
+    : parts.filter((_, i) => (PANEL_PARTS.includes(i)) === (only === 'panels'));
+  const geo = mergeGeometries(keep);
   geo.computeVertexNormals();
   return geo;
 }
+// Indices in `parts` above of the body-colour pieces: the lower body and the roof.
+const PANEL_PARTS = [0, 7];
 
-function makeWheelGeometry(rand) {
+export function makeWheelGeometry(rand) {
   // Axle along z. The tyre has 12 sides; the hub is a pentagon so the spin is visible.
   const tyre = new THREE.CylinderGeometry(CAR.wheelRadius, CAR.wheelRadius, CAR.wheelWidth, 12, 1);
   tyre.rotateX(Math.PI / 2);

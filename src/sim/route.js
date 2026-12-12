@@ -145,9 +145,10 @@ export function nextTurn(route, s, out = { turn: null, distance: Infinity }) {
  * When a route ends, the next one starts where it ended.
  */
 export class RoutePlanner {
-  constructor(graph, seed, { minDistance = 200 } = {}) {
+  /** `rand` overrides the stream, e.g. one per traffic car (traffic.js). */
+  constructor(graph, seed, { minDistance = 200, rand = null } = {}) {
     this.graph = graph;
-    this.rand = rngFor(seed, SALT.route);
+    this.rand = rand || rngFor(seed, SALT.route);
     this.minDistance = minDistance;
     this.roads = graph.lanes.filter((l) => l.kind === 'road').map((l) => l.id);
   }

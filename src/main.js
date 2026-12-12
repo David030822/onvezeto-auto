@@ -22,6 +22,8 @@ import { ExpertDriver } from './sim/expert.js';
 import { buildRouteOverlay } from './ui/route-overlay.js';
 import { TrafficLights } from './sim/lights.js';
 import { buildSignalMeshes } from './sim/lights-mesh.js';
+import { Traffic } from './sim/traffic.js';
+import { TrafficMesh } from './sim/traffic-mesh.js';
 
 const $ = (id) => document.getElementById(id);
 const hash = location.hash || '';
@@ -29,6 +31,7 @@ const QUICK = /quick/.test(hash);                       // small training run, f
 const LANES = /lanes/.test(hash);                       // draw the lane graph over the city (M1.2)
 const ROUTE = /route/.test(hash);                       // draw the planned route (M2.4)
 const LIGHTS = /lights/.test(hash);                     // signal states on the minimap (M3.1)
+const CARS = Number((hash.match(/cars(\d+)/) || [])[1] ?? 30);   // other cars (M3.2), #cars0 for none
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
@@ -145,7 +148,9 @@ function stepCar(dt) {
     const before = vehicle.distance;
     vehicle.step(ctl);
     spin += (vehicle.distance - before) / CAR.wheelRadius;
+    if (traffic) traffic.step(simClock);
   }
+  if (traffic) trafficMesh.update(traffic.agents);
   car.setPose(vehicle.x, vehicle.z, vehicle.heading);
   car.setWheels(vehicle.steer, spin);
   const s = state.car;
@@ -199,6 +204,7 @@ function loop(now) {
   if (now - fpsT > 1000) {
     state.fps = Math.round((frames * 1000) / (now - fpsT));
     state.drawCalls = renderer.info.render.calls;          // of the last frame (PLAN.md §4: under 300)
+    if (traffic) state.traffic = traffic.stats();
     state.triangles = renderer.info.render.triangles;
     frames = 0; fpsT = now;
     $('st-fps').textContent = String(state.fps);
@@ -225,6 +231,7 @@ async function start() {
   minimap.setWorld(world);
   placeCar();
   placeSignals();
+  placeTraffic();
   setView('chase');
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
@@ -247,6 +254,20 @@ function placeSignals() {
   state.lampChecksum = () => signals.lamps.instanceColor.array.reduce((a, v, i) => a + v * ((i % 97) + 1), 0);
   state.signalPost = () => { const l = world.lanes.lanes.find((x) => lights.laneNode[x.id] >= 0 && x.right === -1); return { x: l.points[1][0], z: l.points[1][1], heading: l.heading1 }; };
   if (LIGHTS) minimap.setLights(lights, world);
+}
+
+// Other cars (M3.2): driven by the simulator; the ego car takes part as an obstacle and a
+// junction user, driven by its own expert (it learns to wait for them in M3.6).
+let traffic = null, trafficMesh = null;
+function placeTraffic() {
+  if (!CARS) return;
+  traffic = new Traffic(world.lanes, lights, seed, { count: CARS, ego: { vehicle, expert } });
+  trafficMesh = new TrafficMesh(makeSolidMaterial(), rngFor(seed, SALT.traffic), traffic.objects.length);
+  for (const m of trafficMesh.meshes) world.group.add(m);
+  trafficMesh.update(traffic.agents);
+  $('st-cars').textContent = String(traffic.objects.length);
+  state.traffic = traffic.stats();
+  state.trafficCar = (i) => { const r = traffic.objects[i]; return { x: r.x, z: r.z, heading: r.heading, speed: r.speed }; };
 }
 
 // The car (M2). It starts on the road lane nearest the city centre and is driven by hand for now
