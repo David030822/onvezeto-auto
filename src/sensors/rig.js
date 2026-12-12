@@ -130,7 +130,7 @@ export class SensorRig {
     const cam = this.cams[name];
     const t0 = performance.now();
     const settle = async () => {
-      while (cam.pending && !cam.poll()) {
+      while (cam.pending && !cam.poll(true)) {
         this.lastCapture.polls++;
         if (performance.now() - t0 > 5000) return false;
         await new Promise((r) => setTimeout(r, 4));

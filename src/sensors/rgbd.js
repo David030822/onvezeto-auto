@@ -43,7 +43,7 @@ export function createDepthMaterial(far) {
 
 export const RGBD_DEFAULTS = Object.freeze({ width: 256, height: 160, fov: 60, near: 0.5, far: 400 });
 
-/** Milliseconds after which poll() reads a capture whose fence has not signalled. */
+/** Milliseconds after which poll(true) reads a capture whose fence has not signalled. */
 export const STALL_MS = 400;
 
 export class RGBDCamera {
@@ -114,14 +114,14 @@ export class RGBDCamera {
   }
 
   /** True once the capture started by begin() has arrived in rgba and depth. */
-  poll() {
+  poll(force = false) {
     if (!this._sync) return false;
     const gl = this.renderer.getContext();
     const r = gl.clientWaitSync(this._sync, 0, 0);
-    // A fence that has not signalled after STALL_MS is read anyway: getBufferSubData then waits for
-    // the GPU, once. On the GitHub runner (software GPU at 2–3 frames/s) fences stayed unsignalled
-    // for seconds and the wide camera never delivered; a late image beats none.
-    if (r === gl.TIMEOUT_EXPIRED && performance.now() - this._began < STALL_MS) return false;
+    // With force, a fence that has not signalled after STALL_MS is read anyway: getBufferSubData
+    // then waits for the GPU. Only for callers that wait on purpose (tests, captureNow): in the
+    // frame loop that wait blocked the main thread for seconds on the GitHub runner's software GPU.
+    if (r === gl.TIMEOUT_EXPIRED && !(force && performance.now() - this._began >= STALL_MS)) return false;
     gl.deleteSync(this._sync);
     this._sync = null;
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this._pbo[0]);
