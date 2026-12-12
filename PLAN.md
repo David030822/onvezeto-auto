@@ -169,8 +169,11 @@ or run at 8 Hz. Decided in M4; the capture cost (1 ms) does not change it.
 - About 200 buildings, 30 moving cars, 60 parked cars, 50 pedestrians, street trees and lamps
 - Everything instanced and low-poly; target under 300 draw calls and 60 fps on a laptop GPU
   (*measured* in M1: 8 draw calls, 120 fps at 1080p, the display's limit)
-- Speed limit 40 km/h. Stopping from that speed at a comfortable 3 m/s² takes about 21 m, so
-  lights and obstacles must be recognised at 25–30 m
+- Posted speed limits (decided by David on 2026-12-12, after M3): 30 or 50 km/h in town and 70 on
+  the ring road, with signs. In town, stopping from 50 km/h at a comfortable 3 m/s² takes about
+  32 m, so lights and obstacles must be recognised at 30–35 m. On the ring road (70 km/h, 2–4
+  signalised junctions per seed) it is about 63 m, which is a risk for M4/M5 (§6). Before this
+  the whole city had one 40 km/h limit
 
 ## 5. Milestones
 
@@ -242,7 +245,7 @@ documentation, a hosted demo.
 | Risk | Plan |
 |---|---|
 | Training at load takes too long | Size the networks from the M0 benchmark; train in workers; cache weights; bundled weights are the default (§9) |
-| Traffic lights too small to recognise: a 30 cm lamp at 30 m is 1.4 px in the drone's camera | Narrow forward camera (about 4.5 px at 20° field of view), signals near the stop line, 40 km/h limit |
+| Traffic lights too small to recognise: a 30 cm lamp at 30 m is 1.4 px in the drone's camera | Narrow forward camera (about 4.5 px at 20° field of view), signals near the stop line, 30–50 km/h in town; the ring road's 70 km/h needs about 63 m to stop: if M4 cannot see that far, the learned driver keeps to 50 there |
 | Imitation learning drifts once the car leaves the expert's line | Perturbed demonstrations and DAgger; top-down input instead of raw pixels; safety layer underneath |
 | Traffic simulation gridlocks | Keep-clear rule, protected turns only at first, stuck cars respawn |
 | Frame hitches from sensor read-back and inference | Asynchronous read-back, inference in a worker, sensors at 8–10 Hz |

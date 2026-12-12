@@ -22,6 +22,8 @@ import { ExpertDriver } from './sim/expert.js';
 import { buildRouteOverlay } from './ui/route-overlay.js';
 import { TrafficLights } from './sim/lights.js';
 import { buildSignalMeshes } from './sim/lights-mesh.js';
+import { layoutSigns } from './world/signs.js';
+import { buildSignMeshes } from './world/signs-mesh.js';
 import { Traffic } from './sim/traffic.js';
 import { TrafficMesh } from './sim/traffic-mesh.js';
 import { Pedestrians } from './sim/pedestrians.js';
@@ -208,6 +210,10 @@ function loop(now) {
     camera.getWorldDirection(lookDir);
     minimap.draw(camera.position.x, camera.position.z, Math.atan2(-lookDir.x, -lookDir.z), halfFov, simClock);
     $('st-speed').textContent = String(Math.round(vehicle.speed * 3.6));
+    // The posted limit where the car is (#65): map knowledge, as a sat-nav shows it.
+    const here = nearestLane(world.lanes, vehicle.x, vehicle.z);
+    state.car.limit = here.lane >= 0 ? Math.round(world.lanes.lanes[here.lane].speed * 3.6) : null;
+    $('st-limit').textContent = state.car.limit ? `${state.car.limit} km/h` : '–';
     // The sat-nav line: the only thing about the route the driving network will be told (M5).
     if (state.driver === 'expert') {
       nextTurn(route, expert.s, turnNow);
@@ -250,6 +256,7 @@ async function start() {
   minimap.setWorld(world);
   placeCar();
   placeSignals();
+  placeSigns();
   placeTraffic();
   placePeople();
   placeReferee();
@@ -265,6 +272,15 @@ async function start() {
 // so it goes when the world does.
 let lights = null, signals = null;
 state.lights = { t: 0, greens: 0 };
+// Speed-limit signs (#65): two draw calls for all of them.
+function placeSigns() {
+  const signs = layoutSigns(world.city, world.lanes);
+  const built = buildSignMeshes(signs, makeSolidMaterial(), rngFor(seed, SALT.limits));
+  for (const m of built.meshes) world.group.add(m);
+  state.signs = { count: built.count, limits: [...new Set(signs.map((x) => x.limit))].sort((a, b) => a - b) };
+  state.sign = (i) => ({ ...signs[i] });
+}
+
 function placeSignals() {
   lights = new TrafficLights(world.city, world.lanes);
   signals = buildSignalMeshes(world, lights, makeSolidMaterial(), rngFor(seed, SALT.lights));

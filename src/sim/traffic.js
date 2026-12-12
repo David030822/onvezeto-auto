@@ -7,7 +7,7 @@
 // and every car's exact position. The AI side will only ever see these cars through the cameras.
 import { mulberry32 } from '../noise.js';
 import { rngFor, SALT } from '../world/city.js';
-import { pointAt, SPEED_LIMIT } from '../world/lanes.js';
+import { pointAt } from '../world/lanes.js';
 import { RoutePlanner } from './route.js';
 import { Vehicle, VEHICLE, STEP, driveAccel } from './vehicle.js';
 import { ExpertDriver } from './expert.js';
@@ -146,8 +146,8 @@ export class Traffic {
       const id = this.agents.length;
       const own = mulberry32(Math.floor(rand() * 2 ** 32));
       const planner = new RoutePlanner(this.graph, seed, { rand: own });
-      // Drivers differ a little: free speed 85–100% of the limit.
-      const expert = new ExpertDriver(this.graph, planner, { limit: SPEED_LIMIT * (0.85 + 0.15 * own()) });
+      // Drivers differ a little: free speed 85–100% of each posted limit.
+      const expert = new ExpertDriver(this.graph, planner, { limitScale: 0.85 + 0.15 * own() });
       expert.start(planner.next(lane.id, s));
       const a = this.makeAgent(id, vehicle, expert);
       a.record.color = COLORS[Math.floor(own() * COLORS.length)];

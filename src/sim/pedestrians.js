@@ -19,7 +19,7 @@ export const WALK = Object.freeze({
   inset: 2.9,          // m from the kerb to the walking line
   speed: [1.1, 1.5],   // m/s, seeded per person
   gapTime: 3,          // s of margin a person wants before a car reaches a plain zebra
-  look: 40,            // m along the road a person looks for cars
+  look: 90,            // m along the road a person looks for cars (about 4.5 s at the ring's 70 km/h)
   clearMargin: 2,      // s a person wants left before the crossing traffic's green
   turnGap: 2,          // s: at a signalised zebra on walk, a moving car closer than this goes first
   carClear: 0.5,       // m kept between a standing car and the zebra
