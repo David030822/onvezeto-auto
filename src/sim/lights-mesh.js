@@ -25,7 +25,7 @@ const PED_LAMPS = ['red', 'green'];
  * @param {() => number} rand  seeded stream for the paint jitter
  */
 export function buildSignalMeshes(world, lights, material, rand) {
-  const parts = [], lamps = [], posts = [];
+  const parts = [], lamps = [], posts = [], heads = [];
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
   const p = { x: 0, z: 0, heading: 0 };
 
@@ -42,6 +42,9 @@ export function buildSignalMeshes(world, lights, material, rand) {
     q.setFromAxisAngle(up, -face);
     m.compose(new THREE.Vector3(x, 0, z), q, new THREE.Vector3(1, 1, 1));
     for (const g of [paint(pole, POLE, 0.08, rand), paint(head, HEAD, 0.08, rand)]) parts.push(g.applyMatrix4(m));
+    // The head as an object for training labels (M4.3): bottom y, height, facing.
+    const centre = new THREE.Vector3(0.12, 0, 0).applyAxisAngle(up, -face);
+    heads.push({ x: x + centre.x, y: base + height - 0.1, z: z + centre.z, h, face, lamps: lampNames.length });
     lampNames.forEach((color, k) => {
       const local = new THREE.Vector3(0.27, base + height + h - 0.1 - (k + 0.5) * size * 1.25 - 0.05, 0).applyAxisAngle(up, -face);
       lamps.push({ color, x: x + local.x, y: local.y, z: z + local.z, face, size });
@@ -59,6 +62,7 @@ export function buildSignalMeshes(world, lights, material, rand) {
     const first = lamps.length;
     post(x, z, p.heading + Math.PI, 3.2, CAR_LAMPS, 0.26);
     cars.push({ lane: lane.id, first });
+    heads[heads.length - 1].lane = lane.id;
   }
   // Pedestrian signals: a post at each end of a signalised zebra, facing across the street.
   const peds = [];
@@ -70,6 +74,7 @@ export function buildSignalMeshes(world, lights, material, rand) {
       const first = lamps.length;
       post(c.x + ax * sgn * reach, c.z + az * sgn * reach, Math.atan2(-az * sgn, -ax * sgn), 2.2, PED_LAMPS, 0.2);
       peds.push({ crossing: c, first });
+      heads[heads.length - 1].crossing = c;
     }
   }
 
@@ -89,7 +94,7 @@ export function buildSignalMeshes(world, lights, material, rand) {
 
   const lit = new Uint8Array(lamps.length);       // what each lamp shows now, to skip unchanged ones
   return {
-    hardware, lamps: lampMesh, posts, count: { vehicle: cars.length, pedestrian: peds.length, lamps: lamps.length },
+    hardware, lamps: lampMesh, posts, heads, count: { vehicle: cars.length, pedestrian: peds.length, lamps: lamps.length },
     /** Sets the lamp colours for simulation time t. Returns how many lamps are lit green. */
     update(t) {
       let changed = false, greens = 0;

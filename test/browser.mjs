@@ -295,6 +295,23 @@ try {
       await p.close();
     }
 
+    // #dataset-quick (M4.3, #72): the self-labelled dataset has every class, and the same seed gives
+    // the same data (hash over labels and patch values).
+    const sets = [];
+    for (let k = 0; k < 2; k++) {
+      const { page: dsPage, app: dsApp } = await open(`${base}#dataset-quick`, `dataset-quick ${k + 1}`);
+      const ds = dsApp && dsApp.dataset;
+      if (!ds) { fail('dataset-quick: no result'); await dsPage.close(); break; }
+      sets.push(ds);
+      await dsPage.close();
+    }
+    if (sets.length === 2) {
+      const [d] = sets;
+      if (sets[0].hash !== sets[1].hash) fail(`dataset-quick: hash ${sets[0].hash} then ${sets[1].hash} for the same seed`);
+      if (!d.train.every((n) => n > 0) || !d.val.slice(0, 3).every((n) => n > 0)) fail(`dataset-quick: a class is missing ${JSON.stringify(d)}`);
+      console.log(`dataset-quick: ${d.views} views in ${d.seconds} s (${d.msPerView} ms each), ${d.samples} samples, hash ${d.hash} twice; train ${d.classes.map((c, i) => `${c} ${d.train[i]}`).join(', ')}; val ${d.val.join(' / ')}`);
+    }
+
     // #fps-quick: the frame-rate page runs to the end and reports its numbers.
     const { page: fpsPage, app: fpsApp } = await open(`${base}#fps-quick`, 'fps-quick');
     const run = fpsApp && fpsApp.fpsRun;

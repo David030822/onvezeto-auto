@@ -166,6 +166,26 @@ car driving in full traffic, medians over 15 s:
   rig manages 3.5 Hz per camera. On the Mac, M1 measured a synchronous capture at 2.0 ms, so the
   two extra passes are expected to cost little there.
 
+### Perception dataset (M4.3, #72)
+
+*Measured* on 2026-12-12 in the cloud container (SwiftShader), `#dataset`, seed 2026: 1,200
+views give **15,246 labelled patches** in 100 s (83 ms per view, nearly all of it the software
+GPU). Training and validation patches per class:
+
+| | Background | Car | Pedestrian | Light red | Light yellow | Light green |
+|---|---:|---:|---:|---:|---:|---:|
+| Training (1,000 views) | 6,000 | 1,060 | 3,252 | 896 | 734 | 718 |
+| Validation (200 views) | 1,200 | 188 | 702 | 174 | 166 | 156 |
+
+- Views are aimed evenly: 15% at a car, 17% at a pedestrian, 18% at each light state, 14%
+  anywhere. A light view sets the signals to the wanted state and stands on the head's own lane,
+  4–60 m before the stop line, with the narrow camera from 13 m out.
+- About half of the light views actually see their head: street trees hide the rest, as they
+  would hide them from the car. Pedestrians and lights get two extra windows per object, shifted
+  off the grid by up to half a stride, so the rare classes reach 700 or more patches.
+- The second round (hard negatives) comes with training in #73. The same seed gives the same
+  data: hash `fa258bbb` for the full run, checked twice in the browser test on the quick run.
+
 ### What that buys
 
 Measured rates applied to the planned workloads. Data collection is still a guess until M4.
@@ -177,7 +197,7 @@ Measured rates applied to the planned workloads. Data collection is still a gues
 | Driving network | 32 × 32 × 4 grid | **0.24 ms** per step | ~0.4 ms |
 | Driving training | 6,000 frames × 15 epochs | **32 s** on one thread (about 9 s on 4 workers, by the same scaling) | about half a minute |
 | RGB-D capture | 256 × 160, two passes | **1.1 ms** per frame under load, **2.0 ms** in the city | not estimated |
-| Data collection | ~600 labelled views, ~4,000 expert frames | not measured yet; capture itself is cheap, so it depends on the simulation | 30–60 s |
+| Data collection | 1,200 labelled views (perception), ~4,000 expert frames | perception: **100 s** for 1,200 views on the container's software GPU (83 ms per view), not yet measured on the Mac, where a capture is 2.0 ms instead of about 60; expert frames not measured yet | 30–60 s |
 | **First load in total** | | **about 1–1.5 minutes** with 4 workers and the 30–60 s guess for collection | 1–3 minutes |
 
 **Sizes confirmed.** The perception candidate (12/24 filters) and the driving candidate stay.

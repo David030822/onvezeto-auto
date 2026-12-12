@@ -32,6 +32,9 @@ import { EventLog } from './sim/events.js';
 import { CollisionMonitor } from './sim/collisions.js';
 import { buildSolidWorld } from './sim/solid.js';
 import { SensorRig } from './sensors/rig.js';
+import { collectDataset, newDataset, packDataset, DATASET } from './train/perception.js';
+import { mulberry32 } from './noise.js';
+import { CLASSES } from './perception/classes.js';
 
 const $ = (id) => document.getElementById(id);
 const hash = location.hash || '';
@@ -42,6 +45,7 @@ const LIGHTS = /lights/.test(hash);                     // signal states on the 
 const CARS = Number((hash.match(/cars(\d+)/) || [])[1] ?? 30);   // other cars (M3.2), #cars0 for none
 const PEOPLE = Number((hash.match(/people(\d+)/) || [])[1] ?? 50);  // pedestrians (M3.4), #people0 for none
 const SENSORS = !/nosensors/.test(hash);                // the car's cameras (M4.1); #nosensors turns them off
+const DATASET_RUN = /dataset/.test(hash);               // collect the perception dataset and report it (M4.3)
 const SYNC_READ = /syncread/.test(hash);                // read the cameras back synchronously, to compare
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
@@ -270,6 +274,7 @@ async function start() {
   placePeople();
   placeReferee();
   placeSensors();
+  if (DATASET_RUN) { await runDataset(); return; }
   setView('chase');
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
@@ -325,6 +330,36 @@ function placeTraffic() {
   state.trafficCar = (i) => { const r = traffic.objects[i]; return { x: r.x, z: r.z, heading: r.heading, speed: r.speed }; };
 }
 
+// #dataset (M4.3): collects the self-labelled perception dataset with the car's own cameras and
+// reports its size per class, its hash and how long it took. #dataset-quick takes fewer views.
+async function runDataset() {
+  state.phase = 'collect';
+  const views = QUICK ? DATASET.quickViews : DATASET.views;
+  const rand = mulberry32(seed * 7919 + 13);
+  const ctx = {
+    rig, graph: world.lanes,
+    truth: () => ({
+      cars: (traffic ? traffic.objects : []).concat(world.parked),
+      people: people ? people.objects : [],
+      heads: signals.heads, lights,
+    }),
+    setLightTime: (t) => signals.update(t),
+    advance: (sec) => stepCar(sec),
+    yieldFrame: nextFrame,
+    onProgress: (i, total, n) => progress('Tanítóadatok gyűjtése', `${i} / ${total} nézet · ${n} minta`, i / total),
+  };
+  const data = newDataset();
+  const seconds = await collectDataset(ctx, data, { rand, first: 0, count: views, total: views });
+  const packed = packDataset(data);
+  state.dataset = {
+    views, seconds: +seconds.toFixed(1), msPerView: +((seconds * 1000) / views).toFixed(1), hash: packed.hash,
+    classes: CLASSES, train: packed.train.counts, val: packed.val.counts,
+    samples: packed.train.y.length + packed.val.y.length, aims: data.stats,
+  };
+  progress('Kész', `${state.dataset.samples} minta ${views} nézetből`, 1);
+  state.phase = 'done';
+}
+
 // The car's cameras (M4.1): a wide forward RGB-D camera and a narrow one for the lights, captured
 // in turns at 10 Hz each with asynchronous read-back. They get the car's pose and nothing else.
 let rig = null;
@@ -344,8 +379,9 @@ function placeSensors() {
 }
 // The last colour image of a camera as a PNG data URL, gamma-encoded for display (the pixels are
 // linear). For tests and screenshots; the "what the AI sees" panel comes in M4.7.
-function sensorImage(name = 'wide') {
-  const cam = rig.cams[name], W = cam.width, H = cam.height;
+function sensorImage(name = 'wide') { return sensorImageOf(rig.cams[name]); }
+function sensorImageOf(cam) {
+  const W = cam.width, H = cam.height;
   const cv = document.createElement('canvas');
   cv.width = W; cv.height = H;
   const ctx = cv.getContext('2d'), img = ctx.createImageData(W, H);
