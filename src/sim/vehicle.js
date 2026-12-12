@@ -1,0 +1,151 @@
+// The car's motion: a kinematic bicycle model (PLAN.md §3, item 6). The two wheels of each axle
+// are merged into one, the rear wheel rolls without slipping, and the front wheel sets the turn:
+// the rear axle moves along a circle of radius L / tan(δ). At town speeds (≤ 40 km/h, lateral
+// acceleration ≤ 2–3 m/s²) tyre slip is small, so this is close to a real car and much cheaper
+// than a dynamic model (course link: the car simulator as a VR type, a virtual vehicle driven by
+// a physical model).
+//
+// Reference point: the centre of the rear axle, the same origin as car-mesh.js. Heading is
+// atan2(dz, dx) in the city frame (x east, z south), so a positive heading rate is a right turn,
+// and positive steer is to the right.
+//
+// No three.js import: this runs in Node tests, in workers and in the fast-forward harness.
+// Time advances in fixed steps of 1/60 s whatever the frame rate, so a run is reproducible.
+
+export const STEP = 1 / 60;
+
+export const VEHICLE = Object.freeze({
+  wheelbase: 2.8,                    // m, matches CAR.wheelbase
+  maxSteer: 35 * Math.PI / 180,      // rad at the wheels
+  steerRate: 60 * Math.PI / 180,     // rad/s: lock to lock (70°) in about 1.2 s
+  throttleAccel: 3,                  // m/s² at full throttle
+  brakeDecel: 7,                     // m/s² at full brake, the tyre grip limit on dry asphalt
+  rolling: 0.12,                     // m/s², rolling resistance (≈ 0.012 g)
+  air: 0.00025,                      // 1/m, ½ ρ c_d A / m for a 2 t SUV: 0.031 m/s² at 40 km/h
+  maxSpeed: 25,                      // m/s, a hard cap well above the 40 km/h limit
+});
+
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+
+export class Vehicle {
+  constructor(state = {}, params = VEHICLE) {
+    this.p = params;
+    this.x = state.x ?? 0;
+    this.z = state.z ?? 0;
+    this.heading = state.heading ?? 0;
+    this.speed = state.speed ?? 0;
+    this.steer = state.steer ?? 0;     // rad at the wheels, positive = right
+    this.accel = 0;                    // m/s², last step, for the HUD and the speed controller
+    this.distance = 0;                 // m travelled, for the harness
+  }
+
+  /** Plain copy of the state, for snapshots and tests. */
+  state() {
+    return { x: this.x, z: this.z, heading: this.heading, speed: this.speed, steer: this.steer };
+  }
+
+  /**
+   * Advances one fixed step. Controls: steer −1…1 (fraction of full lock, positive right),
+   * throttle 0…1, brake 0…1. Missing controls count as zero.
+   */
+  step(controls, dt = STEP) {
+    const p = this.p;
+
+    // Steering: the wheels turn towards the commanded angle no faster than the rack allows.
+    const target = clamp(controls.steer ?? 0, -1, 1) * p.maxSteer;
+    const maxTurn = p.steerRate * dt;
+    this.steer += clamp(target - this.steer, -maxTurn, maxTurn);
+
+    // Longitudinal: drive force minus brake, rolling and air drag. Total deceleration cannot
+    // exceed the grip limit, so full brake gives exactly brakeDecel whatever the drag.
+    const v0 = this.speed;
+    const throttle = clamp(controls.throttle ?? 0, 0, 1);
+    const brake = clamp(controls.brake ?? 0, 0, 1);
+    const resist = v0 > 0 ? p.rolling + p.air * v0 * v0 : 0;
+    let a = throttle * p.throttleAccel - brake * p.brakeDecel - resist;
+    if (a < -p.brakeDecel) a = -p.brakeDecel;
+
+    // No reversing: if the car stops inside this step, it covers v0² / (2|a|) and stays put.
+    let v1 = v0 + a * dt;
+    let ds;
+    if (v1 <= 0) {
+      ds = a < 0 ? (v0 * v0) / (-2 * a) : 0;
+      v1 = 0;
+      if (ds > v0 * dt) ds = v0 * dt;
+    } else {
+      if (v1 > p.maxSpeed) v1 = p.maxSpeed;
+      ds = 0.5 * (v0 + v1) * dt;     // exact for constant acceleration over the step
+    }
+    this.accel = (v1 - v0) / dt;
+    this.speed = v1;
+    this.distance += ds;
+
+    // Lateral: move ds along the arc of curvature tan(δ)/L. Integrating the arc exactly (rather
+    // than with an Euler step) keeps a constant-steer path on its circle to rounding error.
+    const k = Math.tan(this.steer) / p.wheelbase;
+    const dh = k * ds;
+    if (Math.abs(dh) < 1e-9) {
+      this.x += ds * Math.cos(this.heading);
+      this.z += ds * Math.sin(this.heading);
+    } else {
+      const h1 = this.heading + dh;
+      this.x += (Math.sin(h1) - Math.sin(this.heading)) / k;
+      this.z -= (Math.cos(h1) - Math.cos(this.heading)) / k;
+      this.heading = h1;
+    }
+    // Keep the heading in (−π, π] so long runs do not lose precision.
+    if (this.heading > Math.PI) this.heading -= 2 * Math.PI;
+    else if (this.heading <= -Math.PI) this.heading += 2 * Math.PI;
+  }
+}
+
+/**
+ * Speed controller: PID on the speed error, giving one command u in −1…1 that becomes throttle
+ * (u > 0) or brake (u < 0). A feed-forward term cancels the known drag so the integral only has
+ * to cover model error. Anti-windup by conditional integration: the integral stops growing while
+ * the output is saturated in the direction of the error, so a long climb to speed does not leave
+ * a large integral that overshoots afterwards.
+ *
+ * Gains from a sweep on the 0 → 40 km/h step (kp 0.5–1.2, ki 0.02–0.15, kd 0–0.02): kp 0.8,
+ * ki 0.1 settles in 4.1 s with 0.05 m/s overshoot. The derivative term only added overshoot
+ * (the plant is a first-order lag), so it defaults to 0 but stays available.
+ */
+export class SpeedController {
+  constructor({ kp = 0.8, ki = 0.1, kd = 0, params = VEHICLE } = {}) {
+    this.kp = kp; this.ki = ki; this.kd = kd; this.p = params;
+    this.reset();
+  }
+
+  reset() {
+    this.integral = 0;
+    this.lastError = null;
+  }
+
+  /** Returns { throttle, brake } for a target speed (m/s). `out` is reused when given. */
+  update(target, speed, dt = STEP, out = { throttle: 0, brake: 0 }) {
+    const p = this.p;
+    const error = target - speed;
+    const deriv = this.lastError === null ? 0 : (error - this.lastError) / dt;
+    this.lastError = error;
+
+    // Feed-forward: the throttle that holds the target speed against rolling and air drag.
+    const ff = target > 0 ? (p.rolling + p.air * target * target) / p.throttleAccel : 0;
+    let u = ff + this.kp * error + this.ki * this.integral + this.kd * deriv;
+
+    const saturated = (u >= 1 && error > 0) || (u <= -1 && error < 0);
+    if (!saturated) {
+      this.integral += error * dt;
+      u = ff + this.kp * error + this.ki * this.integral + this.kd * deriv;
+    }
+    u = clamp(u, -1, 1);
+    // Standing still with a zero target: hold the brake rather than creep.
+    if (target <= 0 && speed < 0.05) u = -1;
+
+    // u is in units of full-throttle acceleration (3 m/s²) on both sides, so the gains act the
+    // same way speeding up and slowing down; the controller therefore brakes at most 3 m/s², a
+    // comfortable rate. Harder braking is the safety layer's job (M6), which sets brake directly.
+    if (u >= 0) { out.throttle = u; out.brake = 0; }
+    else { out.throttle = 0; out.brake = -u * p.throttleAccel / p.brakeDecel; }
+    return out;
+  }
+}

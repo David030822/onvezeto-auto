@@ -1,0 +1,104 @@
+// Bicycle model and speed controller (M2.2, #39).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Vehicle, SpeedController, VEHICLE, STEP } from '../src/sim/vehicle.js';
+import { mulberry32 } from '../src/noise.js';
+
+test('constant steer drives a circle of radius L / tan(δ) within 1%', () => {
+  for (const frac of [0.25, 0.5, 1, -0.6]) {
+    const car = new Vehicle({ speed: 6, steer: frac * VEHICLE.maxSteer });
+    const R = VEHICLE.wheelbase / Math.tan(Math.abs(car.steer));
+    const ctl = { steer: frac, throttle: 0, brake: 0 };
+    // Hold the speed exactly so drag does not matter here; drive two full laps.
+    const steps = Math.ceil((2 * 2 * Math.PI * R) / (6 * STEP));
+    const xs = [], zs = [];
+    for (let i = 0; i < steps; i++) {
+      car.speed = 6;
+      car.step(ctl);
+      xs.push(car.x); zs.push(car.z);
+    }
+    // Centre: to the right of the start for positive steer (+z when heading east).
+    const cz = Math.sign(frac) * R;
+    let worst = 0;
+    for (let i = 0; i < xs.length; i++) worst = Math.max(worst, Math.abs(Math.hypot(xs[i], zs[i] - cz) - R) / R);
+    console.log(`  steer ${frac}: R ${R.toFixed(2)} m, worst radius error ${(worst * 100).toExponential(2)} %`);
+    assert.ok(worst < 0.01, `radius error ${worst}`);
+  }
+});
+
+test('full brake from 40 km/h stops within 1% of v² / (2·7)', () => {
+  const v = 40 / 3.6;
+  const car = new Vehicle({ speed: v });
+  let t = 0;
+  while (car.speed > 0 && t < 10) { car.step({ brake: 1 }); t += STEP; }
+  const expect = (v * v) / (2 * VEHICLE.brakeDecel);
+  console.log(`  stopped in ${car.distance.toFixed(3)} m (expected ${expect.toFixed(3)} m) after ${t.toFixed(2)} s`);
+  assert.equal(car.speed, 0);
+  assert.ok(Math.abs(car.distance - expect) / expect < 0.01);
+  // No reversing: more brake leaves it where it is.
+  const x = car.x;
+  for (let i = 0; i < 60; i++) car.step({ brake: 1 });
+  assert.equal(car.x, x);
+  assert.equal(car.speed, 0);
+});
+
+test('steering is limited to 35° and by the steering rate', () => {
+  const car = new Vehicle({ speed: 5 });
+  car.step({ steer: 1 });
+  assert.ok(Math.abs(car.steer - VEHICLE.steerRate * STEP) < 1e-12);
+  for (let i = 0; i < 200; i++) car.step({ steer: 5 });
+  assert.ok(Math.abs(car.steer - VEHICLE.maxSteer) < 1e-12);
+});
+
+test('full throttle accelerates at about 3 m/s² and the same controls give the same path', () => {
+  const run = () => {
+    const rand = mulberry32(42);
+    const car = new Vehicle({ x: 10, z: -5, heading: 1 });
+    const path = [];
+    for (let i = 0; i < 1800; i++) {
+      if (i % 30 === 0) var ctl = { steer: rand() * 2 - 1, throttle: rand(), brake: rand() < 0.2 ? rand() : 0 };
+      car.step(ctl);
+      path.push(car.x, car.z, car.heading, car.speed, car.steer);
+    }
+    return path;
+  };
+  assert.deepEqual(run(), run());
+
+  const car = new Vehicle();
+  for (let i = 0; i < 60; i++) car.step({ throttle: 1 });
+  console.log(`  speed after 1 s at full throttle: ${car.speed.toFixed(3)} m/s`);
+  assert.ok(car.speed > 2.8 && car.speed < 3);
+});
+
+test('speed controller: 0 → 11.1 m/s within 6 s, overshoot under 0.3 m/s, holds the speed', () => {
+  const target = 40 / 3.6;
+  const car = new Vehicle();
+  const pid = new SpeedController();
+  const ctl = { steer: 0, throttle: 0, brake: 0 };
+  let settled = null, peak = 0;
+  for (let i = 0; i < 20 * 60; i++) {
+    pid.update(target, car.speed, STEP, ctl);
+    car.step(ctl);
+    const t = (i + 1) * STEP;
+    peak = Math.max(peak, car.speed);
+    // Settled: within 2% of the target from here on (checked by resetting on leaving the band).
+    if (Math.abs(car.speed - target) <= 0.02 * target) { if (settled === null) settled = t; }
+    else settled = null;
+  }
+  const overshoot = peak - target;
+  console.log(`  settled (±2%) after ${settled.toFixed(2)} s, overshoot ${overshoot.toFixed(3)} m/s, final ${car.speed.toFixed(3)} m/s`);
+  assert.ok(settled !== null && settled < 6);
+  assert.ok(overshoot < 0.3);
+  assert.ok(Math.abs(car.speed - target) < 0.05);
+
+  // And back down to a stop, without reversing or creeping.
+  for (let i = 0; i < 10 * 60; i++) { pid.update(0, car.speed, STEP, ctl); car.step(ctl); }
+  assert.equal(car.speed, 0);
+  assert.ok(ctl.brake > 0 && ctl.throttle === 0);
+});
+
+test('vehicle.js does not import three', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(new URL('../src/sim/vehicle.js', import.meta.url), 'utf8');
+  assert.ok(!/from\s+['"]three/.test(src));
+});
