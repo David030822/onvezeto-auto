@@ -12,7 +12,7 @@
 // `npx playwright install chromium` once. CHROMIUM_PATH points it at another binary instead.
 import { chromium } from 'playwright';
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join, extname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -192,6 +192,39 @@ async function trafficChecks(page) {
   console.log(`traffic: ${b.cars} cars, ${b.moving} moving, ${(b.distance / 1000).toFixed(2)} km driven by ${b.t.toFixed(1)} simulated s, ${b.redRuns} red-light runs, ${b.dc} draw calls; screenshot shot-traffic.png`);
 }
 
+// The sensor rig (M4.1, #70): both cameras deliver images at up to 10 Hz each while the main view
+// keeps rendering, their depth matches rays cast into the scene, and the car's own body is not in
+// them. Software rendering manages a few frames per second, and the rig captures one camera per
+// frame, so the rate check is relative to the frames actually rendered.
+async function sensorChecks(page) {
+  const read = () => page.evaluate(() => ({ s: JSON.parse(JSON.stringify(window.__app.sensors)), f: window.__app.frameCount, t: performance.now() }));
+  const a = await read();
+  if (!a.s || !a.s.wide || !a.s.narrow) { fail(`sensors: no rig in window.__app.sensors (${JSON.stringify(a.s)})`); return; }
+  await page.waitForTimeout(6000);
+  const b = await read();
+  const secs = (b.t - a.t) / 1000, frames = b.f - a.f;
+  const hz = (k) => (b.s[k].frame - a.s[k].frame) / secs;
+  const total = hz('wide') + hz('narrow'), cap = Math.min(20, frames / secs);
+  if (!(frames > 0)) fail('sensors: the main view stopped rendering');
+  if (!(total >= 0.6 * cap)) fail(`sensors: ${total.toFixed(1)} captures/s for ${(frames / secs).toFixed(1)} frames/s`);
+  if (hz('wide') > 10.5 || hz('narrow') > 10.5) fail(`sensors: over 10 Hz (${hz('wide').toFixed(1)}, ${hz('narrow').toFixed(1)})`);
+  for (const k of ['wide', 'narrow']) {
+    const r = await page.evaluate((k) => window.__app.sensorProbe(k), k);
+    if (!r) { fail(`sensors: ${k} probe got no image`); continue; }
+    if (!(r.rays >= 20 && r.within / r.rays >= 0.95 && r.median < 0.1 && r.skyOk === r.sky)) fail(`sensors: ${k} depth against rays ${JSON.stringify(r)}`);
+    console.log(`sensors: ${k} ${b.s[k].width}x${b.s[k].height}, vertical fov ${b.s[k].fov}°, ${hz(k).toFixed(1)} Hz at ${(frames / secs).toFixed(1)} fps; depth vs ${r.rays} rays: ${r.within} within 0.5 m, median ${r.median} m, worst ${r.worst} m; render ${b.s[k].renderMs} ms, read ${b.s[k].readMs} ms, latency ${b.s[k].latencyMs} ms`);
+  }
+  // The car's own body: the bottom rows of the wide camera look at the road a few metres ahead,
+  // never at the bonnet (it would be under 1.5 m away; the road in the bottom row is about 2.6 m).
+  const near = await page.evaluate(() => window.__app.sensorNearest('wide'));
+  if (!(near > 2)) fail(`sensors: something ${near} m from the wide camera (the car's own body?)`);
+  const shot = await page.evaluate(() => window.__app.sensorImage('wide'));
+  await writeFile('shot-sensor-wide.png', Buffer.from(shot.split(',')[1], 'base64'));
+  const shotN = await page.evaluate(() => window.__app.sensorImage('narrow'));
+  await writeFile('shot-sensor-narrow.png', Buffer.from(shotN.split(',')[1], 'base64'));
+  console.log(`sensors: nearest depth in the wide image ${near.toFixed(2)} m; screenshots shot-sensor-wide.png, shot-sensor-narrow.png`);
+}
+
 try {
   if (mode === 'run') {
     const { page } = await open(base, 'http');
@@ -206,6 +239,7 @@ try {
     await page.screenshot({ path: 'shot-run.png' });
     console.log('screenshot shot-run.png');
     await carViewChecks(page);
+    await sensorChecks(page);
     await trafficChecks(page);
     await freeCameraChecks(page);
     await page.close();

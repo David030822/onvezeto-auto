@@ -31,6 +31,7 @@ import { PedestrianMesh } from './sim/pedestrian-mesh.js';
 import { EventLog } from './sim/events.js';
 import { CollisionMonitor } from './sim/collisions.js';
 import { buildSolidWorld } from './sim/solid.js';
+import { SensorRig } from './sensors/rig.js';
 
 const $ = (id) => document.getElementById(id);
 const hash = location.hash || '';
@@ -40,6 +41,8 @@ const ROUTE = /route/.test(hash);                       // draw the planned rout
 const LIGHTS = /lights/.test(hash);                     // signal states on the minimap (M3.1)
 const CARS = Number((hash.match(/cars(\d+)/) || [])[1] ?? 30);   // other cars (M3.2), #cars0 for none
 const PEOPLE = Number((hash.match(/people(\d+)/) || [])[1] ?? 50);  // pedestrians (M3.4), #people0 for none
+const SENSORS = !/nosensors/.test(hash);                // the car's cameras (M4.1); #nosensors turns them off
+const SYNC_READ = /syncread/.test(hash);                // read the cameras back synchronously, to compare
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
@@ -88,7 +91,7 @@ window.addEventListener('resize', resize);
 // ---------------------------------------------------------------------------
 // Phase state machine. Tests wait on window.__app.phase: init → world → (training, from M4) → run.
 // ---------------------------------------------------------------------------
-const state = { phase: 'init', seed, fps: 0, config: CONFIG };
+const state = { phase: 'init', seed, fps: 0, frameCount: 0, config: CONFIG };
 const events = new EventLog();                // M3.5, filled by the referee and the traffic
 let referee = null, walls = null;
 window.__app = state;
@@ -103,7 +106,7 @@ function progress(title, detail, fraction) {
 // ---------------------------------------------------------------------------
 // Main loop (no allocation per frame)
 // ---------------------------------------------------------------------------
-let last = performance.now(), frames = 0, fpsT = last, mapT = 0;
+let last = performance.now(), frames = 0, fpsT = last, mapT = 0, mainCalls = 0, mainTriangles = 0;
 // Views (M2.3): C cycles chase → cockpit → free. The hint line and the panel name the active one.
 const VIEWS = ['chase', 'cockpit', 'free'];
 const VIEW_NAMES = { chase: 'követő', cockpit: 'vezetőülés', free: 'szabad' };
@@ -206,6 +209,8 @@ function loop(now) {
   else if (state.viewMode === 'cockpit') cockpit.update(vehicle);
   else freecam.update(dt);
   renderer.render(scene, camera);
+  mainCalls = renderer.info.render.calls; mainTriangles = renderer.info.render.triangles;   // before the sensor passes
+  if (rig) rig.update(now / 1000, vehicle);                // after the main view, so it is never late
   if (now - mapT > CONFIG.minimapInterval) {
     mapT = now;
     const halfFov = Math.atan(Math.tan((camera.fov * Math.PI) / 360) * camera.aspect);
@@ -223,16 +228,18 @@ function loop(now) {
     } else $('st-turn').textContent = '–';
   }
   frames++;
+  state.frameCount++;
   if (now - fpsT > 1000) {
     state.fps = Math.round((frames * 1000) / (now - fpsT));
-    state.drawCalls = renderer.info.render.calls;          // of the last frame (PLAN.md §4: under 300)
+    state.drawCalls = mainCalls;                           // of the main view's last frame (PLAN.md §4: under 300)
     if (traffic) state.traffic = traffic.stats();
     if (people) {
       state.people.redStarts = people.redStarts;
       state.people.walking = people.people.filter((p) => p.moving > 0).length;
       state.people.onZebra = people.people.filter((p) => p.onZebra).length;
     }
-    state.triangles = renderer.info.render.triangles;
+    state.triangles = mainTriangles;
+    if (rig) sensorStats(now - fpsT);
     frames = 0; fpsT = now;
     $('st-fps').textContent = String(state.fps);
   }
@@ -262,6 +269,7 @@ async function start() {
   placeTraffic();
   placePeople();
   placeReferee();
+  placeSensors();
   setView('chase');
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
@@ -316,6 +324,83 @@ function placeTraffic() {
   state.traffic = traffic.stats();
   state.trafficCar = (i) => { const r = traffic.objects[i]; return { x: r.x, z: r.z, heading: r.heading, speed: r.speed }; };
 }
+
+// The car's cameras (M4.1): a wide forward RGB-D camera and a narrow one for the lights, captured
+// in turns at 10 Hz each with asynchronous read-back. They get the car's pose and nothing else.
+let rig = null;
+const sensorFrames = {};
+function placeSensors() {
+  if (!SENSORS) return;
+  rig = new SensorRig(renderer, scene, { hide: [car.group], async: !SYNC_READ });
+  state.sensors = { async: !SYNC_READ };
+  for (const name of rig.names) {
+    const c = rig.cams[name];
+    state.sensors[name] = { width: c.width, height: c.height, fov: +c.camera.fov.toFixed(2), frame: 0, hz: 0, renderMs: 0, readMs: 0, latencyMs: 0 };
+    sensorFrames[name] = 0;
+  }
+  state.sensorProbe = sensorProbe;
+  state.sensorImage = sensorImage;
+  state.sensorNearest = (name = 'wide') => rig.cams[name].depth.reduce((m, d) => Math.min(m, d), Infinity);
+}
+// The last colour image of a camera as a PNG data URL, gamma-encoded for display (the pixels are
+// linear). For tests and screenshots; the "what the AI sees" panel comes in M4.7.
+function sensorImage(name = 'wide') {
+  const cam = rig.cams[name], W = cam.width, H = cam.height;
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d'), img = ctx.createImageData(W, H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = cam.pixelIndex(x, y), o = (y * W + x) * 4;
+    for (let k = 0; k < 3; k++) img.data[o + k] = Math.round(255 * Math.pow(cam.rgba[i + k] / 255, 1 / 2.2));
+    img.data[o + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return cv.toDataURL();
+}
+function sensorStats(ms) {
+  for (const name of rig.names) {
+    const f = rig.frames[name], s = state.sensors[name];
+    s.hz = +(((f.frame - sensorFrames[name]) * 1000) / ms).toFixed(1);
+    sensorFrames[name] = f.frame;
+    s.frame = f.frame;
+    s.renderMs = +f.renderMs.toFixed(2); s.readMs = +f.readMs.toFixed(2); s.latencyMs = +f.latencyMs.toFixed(0);
+  }
+}
+// For the browser test: captures a camera from where the car stands, then casts rays through a
+// grid of its pixels into the scene and compares the hit distances with the depth image.
+const probeRay = new THREE.Raycaster(), probeDir = new THREE.Vector3(), probeFwd = new THREE.Vector3(), probeP = new THREE.Vector3();
+// The simulation pauses meanwhile, so nothing moves between the capture and the rays.
+async function sensorProbe(name = 'wide') {
+  state.phase = 'probe';
+  const t0 = performance.now();
+  const ok = await rig.captureNow(name, vehicle);
+  const ms = performance.now() - t0;
+  try { return ok ? probeDepth(name, ms) : null; } finally { state.phase = 'run'; last = performance.now(); }
+}
+function probeDepth(name, ms) {
+  const cam = rig.cams[name], W = cam.width, H = cam.height;
+  const origin = cam.camera.position;
+  cam.camera.getWorldDirection(probeFwd);
+  probeRay.far = 300;
+  const errs = [];
+  let sky = 0, skyOk = 0;
+  for (let y = H / 20; y < H; y += H / 10) {
+    for (let x = W / 16; x < W; x += W / 8) {
+      const px = Math.floor(x), py = Math.floor(y);
+      cam.toWorld(px, py, 1, probeP);
+      probeDir.copy(probeP).sub(origin).normalize();
+      probeRay.set(origin, probeDir);
+      const hit = probeRay.intersectObject(world.group, true).find((h) => isShown(h.object));
+      const d = cam.depth[py * W + px];
+      if (!hit) { sky++; if (d > 300) skyOk++; continue; }
+      errs.push(Math.abs(hit.distance * probeDir.dot(probeFwd) - d));
+    }
+  }
+  errs.sort((a, b) => a - b);
+  return { name, ms: +ms.toFixed(2), rays: errs.length, within: errs.filter((e) => e < 0.5).length,
+    median: +(errs[errs.length >> 1] || 0).toFixed(3), worst: +(errs[errs.length - 1] || 0).toFixed(3), sky, skyOk };
+}
+function isShown(o) { for (; o; o = o.parent) if (!o.visible) return false; return true; }
 
 // Collisions, red-light runs and near misses (M3.5): the simulator's referee, for scoring only.
 // window.__app.events is the log; the panel shows its counts.

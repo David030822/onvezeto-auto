@@ -143,6 +143,29 @@ page's `#fps` mode (`src/bench/fps.js`): seed 2026, rendered at 1920 × 1080, 20
   percentile, up from 1.1 ms on the placeholder scene. At 8–10 Hz this is about 2% of a frame
   budget per camera, so the trees stay as they are.
 
+### Sensor rig (M4.1, #70)
+
+*Measured* on 2026-12-12 in the cloud container (Chromium with SwiftShader, a software GPU, so
+only the ratios mean something; the Mac numbers follow with the M4 exit run). Seed 2026, the
+car driving in full traffic, medians over 15 s:
+
+| Camera | Size | Field of view | Main-thread cost, synchronous read-back | Asynchronous: render call | Asynchronous: collect and decode |
+|---|---|---|---:|---:|---:|
+| Wide | 256 × 160 | 60° vertical, 86° across | 164 ms | 0.7 ms | 1.5 ms |
+| Narrow (lights) | 192 × 120 | 24° across, tilted up 5° | 168 ms | 0.8 ms | 1.0 ms |
+
+- The rig captures one camera per frame, in turns, at 10 Hz each, with the car's own body hidden.
+  Each image carries the pose it was taken from, since the car moves on during the read-back.
+- **Synchronous read-back waits for the GPU** to finish the whole frame, the main view included.
+  On the software GPU that is 164 ms; asynchronous read-back (pixel buffer objects and a fence,
+  collected a frame later) costs the main thread about 2 ms in all. The latency is one frame.
+- Depth against rays cast into the city through a grid of pixels: 77 of 78 within 0.5 m in the
+  wide camera (median error 2 mm) and 64 of 65 in the narrow one (6 mm); the misses are pixels
+  on the edge of a thin pole.
+- The software GPU renders the city at 10 fps without the rig and 6 fps with it; at that rate the
+  rig manages 3.5 Hz per camera. On the Mac, M1 measured a synchronous capture at 2.0 ms, so the
+  two extra passes are expected to cost little there.
+
 ### What that buys
 
 Measured rates applied to the planned workloads. Data collection is still a guess until M4.
