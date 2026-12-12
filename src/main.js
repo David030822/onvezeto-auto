@@ -56,7 +56,7 @@ const CARS = Number((hash.match(/cars(\d+)/) || [])[1] ?? 30);   // other cars (
 const PEOPLE = Number((hash.match(/people(\d+)/) || [])[1] ?? 50);  // pedestrians (M3.4), #people0 for none
 const SENSORS = !/nosensors/.test(hash);                // the car's cameras (M4.1); #nosensors turns them off
 const SCORE = /perception/.test(hash);                  // the M4 exit run: train, then score perception while driving (#77)
-const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-lab.mjs)
+const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-dump.mjs, tools/perception-lab.mjs)
 const TRAIN = /train/.test(hash) || (SCORE && !DUMP);                       // collect, train the perception network, then drive (M4.4)
 const DATASET_RUN = /dataset/.test(hash);               // collect the perception dataset and report it (M4.3)
 const SYNC_READ = /syncread/.test(hash);
@@ -475,7 +475,7 @@ async function runPerceptionScore() {
     for (const [name, hits] of [['wide', hw || []], ['narrow', hn || []]]) {
       const cam = rig.cams[name], eye = cam.camera.position;
       const objs = sceneObjects({ ...truth, t: simClock }, eye);
-      const vis = visibleObjects(cam, objs, { minZ: 1.5, maxZ: 60 }).filter((v) => v.cls > 0)
+      const vis = visibleObjects(cam, objs, { minZ: 1.5, maxZ: 60 }).filter((v) => v.cls !== 0)     // IGNORE heads stay: lights seen there are not false
         .map((v) => ({ cls: v.cls, x: v.obj.x, z: v.obj.z, d: Math.hypot(v.obj.x - eye.x, v.obj.z - eye.z), src: v.obj.src }));
       score.addFrame(vis, hits, eye);
       if (DUMP) (state.dump ||= []).push({ kind: 'frame', tick: k, camera: name, width: cam.width, height: cam.height, tanHalf: cam.tanHalf,
@@ -487,7 +487,10 @@ async function runPerceptionScore() {
     const eye = rig.cams.wide.camera.position, all = [...seen.values()];
     score.addTracks(all, trk.confirmed(simClock, tracks), eye);
     const preds = (hw || []).concat(hn || []).map((h) => ({ cls: h.cls, x: h.wx, z: h.wz }));
-    score.addLightTick(all.filter((v) => v.cls >= 3), preds);
+    score.addLightTick(all.filter((v) => v.cls >= 3), preds, all.filter((v) => v.cls < 0));
+    // The light state the car would act on is the tracked one (held between frames), so the
+    // same check is made on confirmed light tracks.
+    score.addLightTick(all.filter((v) => v.cls >= 3), tracks.map((t) => ({ cls: t.cls, x: t.px, z: t.pz })), all.filter((v) => v.cls < 0), { tracks: true });
     if (k % 10 === 0) {
       progress('Felismerés mérése', `${Math.round(k * dt)} / ${seconds} szimulált mp`, (k * dt) / seconds);
       await nextFrame();

@@ -6,13 +6,23 @@
 // Frames go to the workers in buffers that are transferred, not copied, and come back with the
 // detections: two sets per camera, allocated once.
 
+/**
+ * Least probability of the winning class for a detection, per class (background, car, pedestrian,
+ * red, yellow, green). 0.6 rather than the drone's 0.9: in the #77 tuning it lifted car recall
+ * within 30 m from 26% to 46% per frame, and the tracker's confirm-after-three-hits rule removes
+ * most of the extra false ones. Pedestrians keep 0.85: at 0.6 the network saw about four that
+ * were not there within 30 m at any time; 0.85 cost 5 points of tracked recall in the lab
+ * (tools/perception-lab.mjs) and halved the false ones at 15–30 m.
+ */
+export const DETECT_THRESHOLD = Object.freeze([1, 0.6, 0.85, 0.6, 0.6, 0.6]);
+
 export class PerceptionRunner {
   /**
    * @param {string} workerCode  source of perception/worker.js (bundled by build.mjs)
    * @param {string[]} cameras   one worker per camera name
-   * @param {{threshold?: number}} [options]
+   * @param {{threshold?: number | number[]}} [options]  one for all classes or one per class
    */
-  constructor(workerCode, cameras, { threshold = 0.9 } = {}) {
+  constructor(workerCode, cameras, { threshold = DETECT_THRESHOLD } = {}) {
     this.threshold = threshold;
     this.cameras = cameras;
     this.lanes = {};

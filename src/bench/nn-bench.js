@@ -18,9 +18,10 @@ export const BENCH_NETS = {
   // "About twice the drone's" (PLAN.md §4): 12/24 filters cost 1.9× the multiply-adds of 8/16;
   // six classes (background, car, pedestrian, red, yellow, green).
   perception: {
-    note: 'perception candidate: 16×16 RGB window, 12/24 filters, 6 classes',
+    // RGB-D since #77: the depth channel adds a third to the first convolution only.
+    note: 'perception network: 16×16 RGB-D window, 12/24 filters, 6 classes',
     spec: {
-      input: [16, 16, 3],
+      input: [16, 16, 4],
       layers: [{ type: 'conv', filters: 12 }, { type: 'pool' }, { type: 'conv', filters: 24 }, { type: 'pool' }, { type: 'dense', units: 6 }],
       head: { type: 'softmax' },
     },

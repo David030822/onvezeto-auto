@@ -60,3 +60,26 @@ test('tracks are scored like detections, from their predicted position', () => {
   s.addTracks([{ cls: 1, x: 12, z: 0, d: 12 }], [{ cls: 1, px: 11, pz: 0.5 }], eye);
   assert.equal(s.report().exit.carRecall30Tracks, 100);
 });
+
+test('lights at a head the car need not read (IGNORE) are neither false nor the wrong state', () => {
+  const s = new PerceptionScore(CLASSES);
+  const red = { cls: 3, x: 25, z: 3, d: 25 }, pedSignal = { cls: -1, x: 25, z: 5.5, d: 25 };
+  // The pedestrian signal 2.5 m away is read as green, the car's own head is not seen: missed.
+  s.addLightTick([red], [{ cls: 5, x: 25, z: 5.4 }], [pedSignal]);
+  s.addFrame([red, pedSignal], [{ cls: 5, wx: 25, wz: 5.4 }], eye);
+  const r = s.report();
+  assert.deepEqual(r.lights[1], { band: '15–30', right: 0, wrongState: 0, missed: 1, accuracy: 0 });
+  assert.equal(r.detections.find((c) => c.cls === 'light green').bands[1].fp, 0);
+  assert.equal(r.detections.find((c) => c.cls === 'light red').bands[1].fn, 1);
+});
+
+test('light state from tracks is counted apart from the per-tick detections', () => {
+  const s = new PerceptionScore(CLASSES);
+  const red = { cls: 3, x: 20, z: 3, d: 20 };
+  s.addLightTick([red], []);                                           // no detection this tick
+  s.addLightTick([red], [{ cls: 3, x: 20.3, z: 3 }], [], { tracks: true });   // but the track holds it
+  const r = s.report();
+  assert.equal(r.exit.lightRight30, 0);
+  assert.equal(r.exit.lightRight30Tracks, 100);
+  assert.equal(r.ticks, 1);
+});

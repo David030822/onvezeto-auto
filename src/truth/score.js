@@ -61,6 +61,19 @@ export function tolerance(cls, d) {
   return (cls === 1 ? 2.8 : cls === 2 ? 1.5 : 2) + 0.05 * d;
 }
 
+export const IGNORE = -1;          // truth/objects.js: a signal head the car need not read
+
+/** Class of the light-ish truth object nearest to p (heads and IGNORE ones), or 0 if none is near. */
+function nearestHead(p, truth) {
+  let best = 0, bd = Infinity;
+  for (const o of truth) {
+    if (o.cls !== IGNORE && !isLight(o.cls)) continue;
+    const dd = Math.hypot(p.x - o.x, p.z - o.z);
+    if (dd < bd && dd < tolerance(LIGHT, o.d)) { bd = dd; best = o.cls; }
+  }
+  return best;
+}
+
 /**
  * Accumulates per-class recall and precision in distance bands, and light-state accuracy, over
  * many frames. Truth objects are the visible ones (visibleObjects) with their horizontal distance
@@ -73,6 +86,7 @@ export class PerceptionScore {
     this.det = classes.map(row);            // per class, per band: detections of one frame
     this.trk = classes.map(row);            // the same for confirmed tracks
     this.lights = BANDS.map(() => ({ right: 0, wrongState: 0, missed: 0 }));
+    this.lightsTrk = BANDS.map(() => ({ right: 0, wrongState: 0, missed: 0 }));   // the same from tracks
     this.frames = 0;
     this.ticks = 0;
   }
@@ -96,6 +110,9 @@ export class PerceptionScore {
 
   _add(table, truth, pred) {
     const used = new Uint8Array(pred.length);
+    // Signal heads that are not the car's to read (pedestrian signals, heads seen side-on; cls
+    // IGNORE) are neither to be found nor wrong to find: a light seen there is not a false one.
+    for (let pi = 0; pi < pred.length; pi++) if (isLight(pred[pi].cls) && nearestHead(pred[pi], truth) < 0) used[pi] = 1;
     // Nearest pairs first, one-to-one, same class (light states count as the same class here
     // only when they agree: a red seen as green is not recalled).
     const cand = [];
@@ -125,8 +142,13 @@ export class PerceptionScore {
    * state) is right if any prediction of a light near it shows that state, a wrong state if the
    * nearest one shows another, and missed if there is none.
    */
-  addLightTick(heads, preds) {
-    this.ticks++;
+  addLightTick(heads, preds, ignore = [], { tracks = false } = {}) {
+    if (!tracks) this.ticks++;
+    // A light prediction belongs to the nearest head, counted or not; the ones that belong to a
+    // head the car need not read (ignore) are left out, so a correctly read pedestrian signal
+    // 2.5 m from the car's own head does not count as the car's head in the wrong state.
+    const all = heads.concat(ignore);
+    if (ignore.length) preds = preds.filter((p) => !isLight(p.cls) || nearestHead(p, all) >= 0);
     for (const o of heads) {
       const b = PerceptionScore.band(o.d);
       if (b < 0) continue;
@@ -137,7 +159,7 @@ export class PerceptionScore {
         if (p.cls === o.cls && dd < tolerance(o.cls, o.d)) { best = p; break; }
         if (dd < bd) { best = p; bd = dd; }
       }
-      const r = this.lights[b];
+      const r = (tracks ? this.lightsTrk : this.lights)[b];
       if (!best) r.missed++;
       else if (best.cls === o.cls) r.right++;
       else r.wrongState++;
@@ -155,16 +177,17 @@ export class PerceptionScore {
       const a = t[c][0], b = t[c][1];
       return pct(a.tp + b.tp, a.tp + a.fn + b.tp + b.fn);
     };
-    const l = this.lights;
-    const l30 = { right: l[0].right + l[1].right, all: l[0].right + l[0].wrongState + l[0].missed + l[1].right + l[1].wrongState + l[1].missed };
+    const l30 = (l) => pct(l[0].right + l[1].right, l[0].right + l[0].wrongState + l[0].missed + l[1].right + l[1].wrongState + l[1].missed);
+    const l = this.lights, all30 = l[0].right + l[0].wrongState + l[0].missed + l[1].right + l[1].wrongState + l[1].missed;
+    const lightRows = (t) => t.map((r, b) => ({ band: BANDS[b].join('–'), ...r, accuracy: pct(r.right, r.right + r.wrongState + r.missed) }));
     return {
       frames: this.frames, ticks: this.ticks,
       detections: table(this.det), tracks: table(this.trk),
-      lights: l.map((r, b) => ({ band: BANDS[b].join('–'), ...r, accuracy: pct(r.right, r.right + r.wrongState + r.missed) })),
+      lights: lightRows(l), lightsTracks: lightRows(this.lightsTrk),
       exit: {
         carRecall30: within(this.det, 1), pedestrianRecall30: within(this.det, 2),
         carRecall30Tracks: within(this.trk, 1), pedestrianRecall30Tracks: within(this.trk, 2),
-        lightRight30: pct(l30.right, l30.all), lightTicks30: l30.all,
+        lightRight30: l30(l), lightRight30Tracks: l30(this.lightsTrk), lightTicks30: all30,
       },
     };
   }

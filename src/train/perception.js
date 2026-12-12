@@ -15,7 +15,7 @@
 // train/ is where both sides meet (CLAUDE.md, Layout): it reads ground truth through src/truth/
 // and produces inputs for the network in src/perception/.
 import { CLASS, CLASSES } from '../perception/classes.js';
-import { PATCH_INPUTS, extractPatch, makeWindows, WIDE_SCALES, NARROW_SCALES } from '../perception/windows.js';
+import { PATCH_INPUTS, extractRgbdPatch, makeWindows, WIDE_SCALES, NARROW_SCALES } from '../perception/windows.js';
 import { labelWindow } from '../truth/label.js';
 import { visibleObjects } from '../truth/visible.js';
 import { sceneObjects } from '../truth/objects.js';
@@ -26,12 +26,16 @@ import { mulberry32 } from '../noise.js';
 export const DATASET = Object.freeze({
   views: 1200,                // full run; #dataset-quick uses `quickViews`
   quickViews: 120,
-  capPerClass: [0, 4, 8, 8, 8, 8],   // positives of each class per view (before flipping): parked
-                                     // cars line every street, the others are rarer
+  capPerClass: [0, 8, 8, 8, 8, 8],   // positives of each class per view (before flipping); cars
+                                     // were capped at 4 (parked cars line every street) until the
+                                     // #77 tuning showed cars were the class most often missed
   jitterCrops: 2,            // extra windows per rare object, shifted off the grid (see below)
-  background: 6,             // random background windows per view
-  hard: 8,                   // hard negatives per view in the mining round
-  probe: 60,                 // background windows per view the first network is tried on
+  // Negatives, raised in the #77 tuning (from 6, 8 and 60): with few of them the network called
+  // dark street and facade patches cars and pedestrians, and those false hits crowded out
+  // real ones in the suppression.
+  background: 12,            // random background windows per view
+  hard: 24,                  // hard negatives per view in the mining round
+  probe: 200,                // background windows per view the first network is tried on
   valEvery: 6,               // every sixth view is validation
   closeLight: 13,            // m: nearer than this a light view uses the wide camera
   advance: 0.7,              // simulated seconds between views, so traffic and people move on
@@ -139,7 +143,7 @@ export async function collectDataset(ctx, dataset, { rand, first, count, total, 
     const W = cam.width, H = cam.height;
     const add = (win, label, flip) => {
       const p = new Float32Array(PATCH_INPUTS);
-      extractPatch(cam.rgba, W, H, win, p, 0, flip);
+      extractRgbdPatch(cam.rgba, cam.depth, W, H, win, p, 0, flip);
       patches.push(p); labels.push(label); viewOf.push(i);
     };
     const objects = sceneObjects({ ...truth, t: pose.t }, cam.camera.position);
@@ -186,7 +190,7 @@ export async function collectDataset(ctx, dataset, { rand, first, count, total, 
       for (let k = 0; k < DATASET.probe && hard < DATASET.hard && background.length; k++) {
         const j = Math.floor(rand() * background.length);
         const win = background[j];
-        extractPatch(cam.rgba, W, H, win, probe, 0);
+        extractRgbdPatch(cam.rgba, cam.depth, W, H, win, probe, 0);
         if (miningNet.forward(probe, 0)[0] < 0.5) { add(win, 0, false); hard++; background.splice(j, 1); }
       }
     }
@@ -241,7 +245,7 @@ export function packDataset({ patches, labels, viewOf }) {
 // Training (M4.4): the drone's trainNetwork(), with the network in a worker.
 // ---------------------------------------------------------------------------
 export const TRAINING = Object.freeze({
-  epochs: 12,               // in all; half in each round, as in the drone
+  epochs: 16,               // in all; half in each round, as in the drone (12 before the #77 tuning)
   quickEpochs: 4,
   lr: 0.02,
   firstRound: 0.55,         // share of the views collected before the first round

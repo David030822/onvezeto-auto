@@ -44,7 +44,14 @@ already exists.
   The full city runs headless with `npm run sim`. Thirty simulated minutes on seeds 1–5 and 2026
   gave no gridlock, and the expert had 0 collisions and 0 red runs; numbers are in `PLAN.md` §5.
   Epic #4 is David's to close.
-- **Next: M4** (epic #5), perception. Create its sub-issues from the epic's planned list.
+- 2026-12-12: **M4 work items done** (#70–#77, PRs #78–#84 and the #77 PR, stacked): two-camera
+  RGB-D rig with asynchronous read-back, sliding-window detector with an RGB-D patch, self-labelled
+  dataset with hard negatives, training in a worker, tracker with velocity, top-down grid, HUD
+  boxes and the "what the AI sees" panel (I). Exit run (`#perception`, seed 2026, `PLAN.md` §4):
+  cars 89.3% and pedestrians 93.5% tracked within 30 m (target 85%, met); light state 38% per
+  tick, 62% from tracks (target 95%, **not met**; heads at 15–30 m are missed). Epic #5 is
+  David's to close or to keep open for the lights.
+- **Next: M5** (epic #6), learned driving and the safety layer; or first the 15–30 m lights.
 - Epics: M0 #1, M1 #2, M2 #3, M3 #4, M4 #5, M5 #6, M6 #7, M7 #8.
 
 ## Rules
@@ -168,13 +175,15 @@ npm run dev            # watch and serve
 npm test               # Node unit tests
 npm run test:browser   # headless Chromium; first run: npx playwright install chromium
 npm run test:browser -- fps   # 20 s frame-rate run of the #fps page (numbers only mean something on a real GPU)
+npm run test:browser -- perception   # the M4 exit run: full training, then 120 s of driving scored
+                       # against the simulator (#perception); about 12 minutes in the cloud container
 npm run sim            # full city fast-forwarded (lights, 30 cars, parked cars, 50 pedestrians,
                        # the expert): 30 simulated minutes on seeds 1–5 and 2026, the M3 exit run
                        # (npm run sim -- 60 7 = 60 s on seed 7; npm run sim -- empty = the M2
                        # run, the expert alone for 10 minutes)
 ```
 
-Hash options: `#w123` seed, `#lanes` lane overlay (also the L key), `#route` planned route overlay, `#lights` signal states on the minimap, `#cars12` number of other cars (default 30, `#cars0` none), `#people20` pedestrians (default 50), `#nosensors` the car's cameras off, `#syncread` cameras read back synchronously, `#dataset` collect the perception dataset and report it (`#dataset-quick`: 120 views), `#train` collect, train the perception network in a worker and drive with detection on (`#train-quick`: 120 views, 4 epochs), `#bench` network and sensor
+Hash options: `#w123` seed, `#lanes` lane overlay (also the L key), `#route` planned route overlay, `#lights` signal states on the minimap, `#cars12` number of other cars (default 30, `#cars0` none), `#people20` pedestrians (default 50), `#nosensors` the car's cameras off, `#syncread` cameras read back synchronously, `#dataset` collect the perception dataset and report it (`#dataset-quick`: 120 views), `#train` collect, train the perception network in a worker and drive with detection on (`#train-quick`: 120 views, 4 epochs), `#ai` open the "what the AI sees" panel (also the I key), `#perception` train, then score perception for 120 simulated s and report recall and precision by class and distance (`#perception-quick`: quick training, 15 s), `#dump` with `#dataset` or `#perception` keeps the raw images for `tools/perception-lab.mjs`, `#bench` network and sensor
 benchmark, `#fps` 20 s frame-rate run at 1920 × 1080 (`#fps-quick`: 4 s).
 
 Use the dependency versions from `reference/felderito-dron/package.json` to start with.
