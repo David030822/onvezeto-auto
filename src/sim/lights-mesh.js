@@ -25,7 +25,7 @@ const PED_LAMPS = ['red', 'green'];
  * @param {() => number} rand  seeded stream for the paint jitter
  */
 export function buildSignalMeshes(world, lights, material, rand) {
-  const parts = [], lamps = [];
+  const parts = [], lamps = [], posts = [];
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
   const p = { x: 0, z: 0, heading: 0 };
 
@@ -33,6 +33,7 @@ export function buildSignalMeshes(world, lights, material, rand) {
   // Local frame of the head: +x out of its front, so it is rotated by −face about y.
   function post(x, z, face, height, lampNames, size) {
     const base = DIMS.kerb;
+    posts.push({ x, z });                          // solid for the car (solid.js)
     const pole = new THREE.CylinderGeometry(0.06, 0.08, height, 6, 1);
     pole.translate(0, base + height / 2, 0);
     const h = lampNames.length * size * 1.25 + 0.1;
@@ -88,7 +89,7 @@ export function buildSignalMeshes(world, lights, material, rand) {
 
   const lit = new Uint8Array(lamps.length);       // what each lamp shows now, to skip unchanged ones
   return {
-    hardware, lamps: lampMesh, count: { vehicle: cars.length, pedestrian: peds.length, lamps: lamps.length },
+    hardware, lamps: lampMesh, posts, count: { vehicle: cars.length, pedestrian: peds.length, lamps: lamps.length },
     /** Sets the lamp colours for simulation time t. Returns how many lamps are lit green. */
     update(t) {
       let changed = false, greens = 0;

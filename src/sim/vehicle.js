@@ -28,6 +28,7 @@ export const VEHICLE = Object.freeze({
   rolling: 0.12,                     // m/s², rolling resistance (≈ 0.012 g)
   air: 0.00025,                      // 1/m, ½ ρ c_d A / m for a 2 t SUV: 0.031 m/s² at 40 km/h
   maxSpeed: 200 / 3.6,               // m/s, electronically limited top speed
+  maxReverse: 15 / 3.6,              // m/s in reverse gear
 });
 
 /** Acceleration at full throttle at speed v (before drag): traction-limited, then power-limited. */
@@ -49,6 +50,30 @@ export class Vehicle {
     this.distance = 0;                 // m travelled, for the harness
   }
 
+  /**
+   * Speed along the direction of travel (w ≥ 0) after one step, and the distance covered: drive
+   * force minus brake, rolling and air drag. Total deceleration cannot exceed the grip limit, so
+   * full brake gives exactly brakeDecel whatever the drag. The car never changes direction by
+   * itself: if it stops inside the step, it covers w0² / (2|a|) and stays put. Results in
+   * this._w1 and this._ds.
+   */
+  along(w0, throttle, brake, cap, dt) {
+    const p = this.p;
+    const resist = w0 > 0 ? p.rolling + p.air * w0 * w0 : 0;
+    let a = throttle * driveAccel(w0, p) - brake * p.brakeDecel - resist;
+    if (a < -p.brakeDecel) a = -p.brakeDecel;
+    let w1 = w0 + a * dt, ds;
+    if (w1 <= 0) {
+      ds = a < 0 ? (w0 * w0) / (-2 * a) : 0;
+      w1 = 0;
+      if (ds > w0 * dt) ds = w0 * dt;
+    } else {
+      if (w1 > cap) w1 = cap;
+      ds = 0.5 * (w0 + w1) * dt;     // exact for constant acceleration over the step
+    }
+    this._w1 = w1; this._ds = ds;     // fields, not a returned array: no allocation per step
+  }
+
   /** Plain copy of the state, for snapshots and tests. */
   state() {
     return { x: this.x, z: this.z, heading: this.heading, speed: this.speed, steer: this.steer };
@@ -56,7 +81,8 @@ export class Vehicle {
 
   /**
    * Advances one fixed step. Controls: steer −1…1 (fraction of full lock, positive right),
-   * throttle 0…1, brake 0…1. Missing controls count as zero.
+   * throttle 0…1, brake 0…1, reverse (true: throttle drives backwards; only from a standstill).
+   * Missing controls count as zero. speed is negative while reversing.
    */
   step(controls, dt = STEP) {
     const p = this.p;
@@ -66,29 +92,18 @@ export class Vehicle {
     const maxTurn = p.steerRate * dt;
     this.steer += clamp(target - this.steer, -maxTurn, maxTurn);
 
-    // Longitudinal: drive force minus brake, rolling and air drag. Total deceleration cannot
-    // exceed the grip limit, so full brake gives exactly brakeDecel whatever the drag.
+    // Longitudinal. Reverse gear (#66: backing out after a crash) only from a standstill, and only
+    // when asked; the expert and the traffic never use it. Going backwards is the same sum with
+    // the speed's sign turned round and a lower cap.
     const v0 = this.speed;
-    const throttle = clamp(controls.throttle ?? 0, 0, 1);
-    const brake = clamp(controls.brake ?? 0, 0, 1);
-    const resist = v0 > 0 ? p.rolling + p.air * v0 * v0 : 0;
-    let a = throttle * driveAccel(v0, p) - brake * p.brakeDecel - resist;
-    if (a < -p.brakeDecel) a = -p.brakeDecel;
-
-    // No reversing: if the car stops inside this step, it covers v0² / (2|a|) and stays put.
-    let v1 = v0 + a * dt;
-    let ds;
-    if (v1 <= 0) {
-      ds = a < 0 ? (v0 * v0) / (-2 * a) : 0;
-      v1 = 0;
-      if (ds > v0 * dt) ds = v0 * dt;
-    } else {
-      if (v1 > p.maxSpeed) v1 = p.maxSpeed;
-      ds = 0.5 * (v0 + v1) * dt;     // exact for constant acceleration over the step
-    }
+    const back = v0 < 0 || (controls.reverse && v0 === 0);
+    const sign = back ? -1 : 1;
+    this.along(sign * v0, clamp(controls.throttle ?? 0, 0, 1), clamp(controls.brake ?? 0, 0, 1),
+      back ? p.maxReverse : p.maxSpeed, dt);
+    const dw = this._ds, v1 = sign * this._w1, ds = sign * dw;
     this.accel = (v1 - v0) / dt;
     this.speed = v1;
-    this.distance += ds;
+    this.distance += dw;
 
     // Lateral: move ds along the arc of curvature tan(δ)/L. Integrating the arc exactly (rather
     // than with an Euler step) keeps a constant-steer path on its circle to rounding error.
