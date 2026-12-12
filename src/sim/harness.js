@@ -64,3 +64,72 @@ export function formatRun(r) {
     `${r.routesCompleted} routes, ${r.junctions} junctions, mean ${(r.meanSpeed * 3.6).toFixed(1)} km/h, top ${(r.maxSpeed * 3.6).toFixed(1)} km/h, ` +
     `lateral max ${r.lateral.max.toFixed(3)} p95 ${r.lateral.p95.toFixed(3)} mean ${r.lateral.mean.toFixed(3)} m, ${Math.round(r.speedup)}× real time`;
 }
+
+/**
+ * The full city (M3.6, M3.7): lights, other cars, parked cars, pedestrians and the ego expert,
+ * with the referee (collisions.js) watching. Returns the event log and the ego car's figures.
+ * Builds the city's layout (buildings and greenery decide where the parking bays go) but no meshes.
+ * @param {{seed:number, seconds:number, cars?:number, people?:number, parked?:boolean,
+ *          onStep?:(t:number)=>void, now?:()=>number}} opts
+ */
+export async function runCity({ seed, seconds, cars = 30, people = 50, parked = true, onStep = null, now = () => performance.now() }) {
+  // Loaded here, not at the top: these modules import three for their meshes, and the plain
+  // expert harness above should stay usable without it.
+  const [{ layoutMarkings }, { layoutBuildings }, { layoutGreenery }, { layoutParking }, { TrafficLights }, { Traffic },
+    { Pedestrians }, { CollisionMonitor }, { EventLog }] = await Promise.all([
+    import('../world/markings.js'), import('../world/buildings.js'), import('../world/greenery.js'), import('../world/parking.js'),
+    import('./lights.js'), import('./traffic.js'), import('./pedestrians.js'), import('./collisions.js'), import('./events.js')]);
+  const city = generateCity(seed), graph = buildLaneGraph(city);
+  const { crossings } = layoutMarkings(city);
+  const parkedCars = parked ? layoutParking(city, layoutGreenery(city, layoutBuildings(city), crossings).objects, crossings).cars : [];
+  const lights = new TrafficLights(city, graph);
+
+  const near = nearestLane(graph, 0, 0, 'road');
+  const p = pointAt(graph.lanes[near.lane], near.s);
+  const car = new Vehicle({ x: p.x, z: p.z, heading: p.heading });
+  const planner = new RoutePlanner(graph, seed);
+  const expert = new ExpertDriver(graph, planner);
+  expert.start(planner.next(near.lane, near.s));
+
+  const log = new EventLog({ keep: 10000 });
+  const traffic = new Traffic(graph, lights, seed, { count: cars, ego: { vehicle: car, expert }, log });
+  traffic.setEgoDriven(true);
+  const walkers = people ? new Pedestrians(city, crossings, lights, seed, { count: people }) : null;
+  if (walkers) traffic.setPeople(walkers);
+  const carRecords = traffic.objects.concat([traffic.ego.record]);
+  const referee = new CollisionMonitor(log);
+  referee.track(car, 'car', 'ego');
+  for (const a of traffic.agents) if (!a.ego) referee.track(a.vehicle, 'car', `car ${a.id}`);
+  parkedCars.forEach((r, i) => referee.track(r, 'car', `parked ${i}`, true));
+  if (walkers) for (const w of walkers.people) referee.track(w.record, 'person', `person ${w.id}`);
+
+  const steps = Math.round(seconds / STEP);
+  let maxLateral = 0, t = 0;
+  const t0 = now();
+  for (let i = 0; i < steps; i++) {
+    t = (i + 1) * STEP;
+    traffic.step(t);
+    if (walkers) walkers.step(t, carRecords);
+    referee.check(t);
+    const e = Math.abs(expert.lateral);
+    if (e > maxLateral) maxLateral = e;
+    if (onStep) onStep(t);
+  }
+  const wall = (now() - t0) / 1000;
+  const egoEvents = log.list.filter((e) => e.agents.includes('ego'));
+  return {
+    seed, seconds, log, traffic, walkers,
+    ego: {
+      collisions: egoEvents.filter((e) => e.type === 'collision').length,
+      redRuns: traffic.ego.redRuns,
+      nearMisses: egoEvents.filter((e) => e.type === 'nearMiss').length,
+      maxLateral,
+      trips: expert.tripEnds.filter((s) => s <= expert.s).length,
+      distance: car.distance,
+      maxStopped: traffic.ego.maxStopped,
+    },
+    stats: traffic.stats(),
+    counts: { ...log.counts },
+    speedup: seconds / wall,
+  };
+}
