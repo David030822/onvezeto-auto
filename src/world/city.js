@@ -37,7 +37,7 @@ export function rngFor(seed, salt) {
   h = Math.imul(h ^ (h >>> 16), 0x7feb352d) >>> 0;
   return mulberry32(h ^ (h >>> 15));
 }
-export const SALT = Object.freeze({ layout: 1, buildings: 2, parks: 3, trees: 4, markings: 5, surface: 6 });
+export const SALT = Object.freeze({ layout: 1, buildings: 2, parks: 3, trees: 4, markings: 5, surface: 6, car: 7 });
 
 const ARMS = ['n', 'e', 's', 'w'];
 const STEP = { n: [0, -1], e: [1, 0], s: [0, 1], w: [-1, 0] };    // grid steps (i along x, j along z)
