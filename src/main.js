@@ -554,6 +554,7 @@ function placeSensors() {
   state.sensorProbe = sensorProbe;
   state.gridProbe = gridProbe;
   aiView = new AiView({ wide: $('ai-wide'), depth: $('ai-depth'), narrow: $('ai-narrow'), grid: $('ai-grid') }, rig.cams);
+  state.rigCapture = () => rig.lastCapture;
   state.sensorImage = sensorImage;
   state.sensorNearest = (name = 'wide') => rig.cams[name].depth.reduce((m, d) => Math.min(m, d), Infinity);
 }

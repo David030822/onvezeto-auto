@@ -144,13 +144,18 @@ export class SensorRig {
     const cam = this.cams[name];
     const t0 = performance.now();
     const settle = () => this.settle(name, t0);
-    if (!(await settle())) return false;
+    // How the last call went, for the browser test's failure message.
+    const why = this.lastCapture = { name, before: 0, began: false, after: 0, pending: false };
+    if (!(await settle())) { why.before = performance.now() - t0; why.pending = cam.pending; return false; }
+    why.before = performance.now() - t0;
     this.pose(name, car.x, car.z, car.heading);
     this._hide();
-    if (this.async) cam.begin(this._pos, this._quat);
+    if (this.async) why.began = cam.begin(this._pos, this._quat);
     else cam.capture(this._pos, this._quat);
     this._show();
-    return settle();
+    const ok = await settle();
+    why.after = performance.now() - t0 - why.before; why.pending = cam.pending;
+    return ok;
   }
 
   /**

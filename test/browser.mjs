@@ -204,13 +204,17 @@ async function sensorChecks(page) {
   const b = await read();
   const secs = (b.t - a.t) / 1000, frames = b.f - a.f;
   const hz = (k) => (b.s[k].frame - a.s[k].frame) / secs;
-  const total = hz('wide') + hz('narrow'), cap = Math.min(20, frames / secs);
+  // The rig starts the next camera only once its previous image is in, so a GPU slower than the
+  // frame loop bounds the rate too: on the GitHub runner's software GPU a read-back takes 0.5–4 s
+  // (latencyMs), and two captures then need latency(wide) + latency(narrow).
+  const lat = (b.s.wide.latencyMs + b.s.narrow.latencyMs) / 1000;
+  const total = hz('wide') + hz('narrow'), cap = Math.min(20, frames / secs, lat > 0 ? 2 / lat : Infinity);
   if (!(frames > 0)) fail('sensors: the main view stopped rendering');
-  if (!(total >= 0.6 * cap)) fail(`sensors: ${total.toFixed(1)} captures/s for ${(frames / secs).toFixed(1)} frames/s`);
+  if (!(total >= 0.6 * cap)) fail(`sensors: ${total.toFixed(1)} captures/s for ${(frames / secs).toFixed(1)} frames/s and ${lat.toFixed(2)} s of read-back latency per pair`);
   if (hz('wide') > 10.5 || hz('narrow') > 10.5) fail(`sensors: over 10 Hz (${hz('wide').toFixed(1)}, ${hz('narrow').toFixed(1)})`);
   for (const k of ['wide', 'narrow']) {
     const r = await page.evaluate((k) => window.__app.sensorProbe(k), k);
-    if (!r) { fail(`sensors: ${k} probe got no image`); continue; }
+    if (!r) { fail(`sensors: ${k} probe got no image (${JSON.stringify(await page.evaluate(() => window.__app.rigCapture && window.__app.rigCapture()))})`); continue; }
     if (!(r.rays >= 20 && r.within / r.rays >= 0.95 && r.median < 0.1 && r.skyOk === r.sky)) fail(`sensors: ${k} depth against rays ${JSON.stringify(r)}`);
     console.log(`sensors: ${k} ${b.s[k].width}x${b.s[k].height}, vertical fov ${b.s[k].fov}°, ${hz(k).toFixed(1)} Hz at ${(frames / secs).toFixed(1)} fps; depth vs ${r.rays} rays: ${r.within} within 0.5 m, median ${r.median} m, worst ${r.worst} m; render ${b.s[k].renderMs} ms, read ${b.s[k].readMs} ms, latency ${b.s[k].latencyMs} ms`);
   }
