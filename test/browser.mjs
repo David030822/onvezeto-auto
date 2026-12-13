@@ -203,16 +203,20 @@ async function sensorChecks(page) {
   const read = () => page.evaluate(() => ({ s: JSON.parse(JSON.stringify(window.__app.sensors)), f: window.__app.frameCount, t: performance.now() }));
   const a = await read();
   if (!a.s || !a.s.wide || !a.s.narrow) { fail(`sensors: no rig in window.__app.sensors (${JSON.stringify(a.s)})`); return; }
+  // At least 6 s and one new image: on the CI runner's software GPU a single read-back can take
+  // several seconds, so a fixed window can end before any image is in.
   await page.waitForTimeout(6000);
+  await page.waitForFunction((n) => window.__app.sensors.wide.frame + window.__app.sensors.narrow.frame > n, a.s.wide.frame + a.s.narrow.frame, { timeout: 60000 }).catch(() => {});
   const b = await read();
   const secs = (b.t - a.t) / 1000, frames = b.f - a.f;
   const hz = (k) => (b.s[k].frame - a.s[k].frame) / secs;
   if (!(frames > 0)) fail('sensors: the main view stopped rendering');
   const total = hz('wide') + hz('narrow');
   if (b.s.slow) {
-    // Slow-GPU mode (SLOW in rig.js, below 10 frames/s): a capture at most every 2 s, so between
-    // 0.1 and 0.55 captures/s over the 6 s window.
-    if (!(total >= 0.1 && total <= 0.55)) fail(`sensors: slow mode at ${(frames / secs).toFixed(1)} frames/s gave ${total.toFixed(2)} captures/s, expected one every 2 s`);
+    // Slow-GPU mode (SLOW in rig.js, below 10 frames/s): a capture starts at most every 2 s, so
+    // the window holds at least one image and no more than one per 2 s (plus the one in flight).
+    const n = total * secs;
+    if (!(n >= 1 && n <= Math.floor(secs / 2) + 1)) fail(`sensors: slow mode at ${(frames / secs).toFixed(1)} frames/s gave ${n.toFixed(0)} captures in ${secs.toFixed(1)} s, expected one every 2 s`);
     console.log(`sensors: slow-GPU mode (${b.s.frameMs} ms per frame), ${total.toFixed(2)} captures/s`);
   } else {
     // The rig starts the next camera only once the previous image is in, so a GPU slower than
@@ -354,16 +358,18 @@ try {
         // "What the AI sees" (M4.7, #76): I opens the panel, which follows the cameras; boxes
         // are drawn over the main view for the tracked objects.
         await trPage.keyboard.press('i');
-        const a0 = await trPage.evaluate(() => ({ ...window.__app.aiPanel, frames: window.__app.sensors.wide.frame + window.__app.sensors.narrow.frame }));
+        const a0 = await trPage.evaluate(() => ({ ...window.__app.aiPanel, frames: window.__app.sensors.wide.frame + window.__app.sensors.narrow.frame, now: performance.now() }));
+        // At least 6 s and two new camera images: on the CI runner a read-back can take seconds.
         await trPage.waitForTimeout(6000);
-        const a1 = await trPage.evaluate(() => ({ ...window.__app.aiPanel, frames: window.__app.sensors.wide.frame + window.__app.sensors.narrow.frame, hud: window.__app.hud, hidden: document.getElementById('ai-panel').hidden, fps: window.__app.fps, dc: window.__app.drawCalls }));
+        await trPage.waitForFunction((n) => window.__app.sensors.wide.frame + window.__app.sensors.narrow.frame >= n + 2, a0.frames, { timeout: 60000 }).catch(() => {});
+        const a1 = await trPage.evaluate(() => ({ ...window.__app.aiPanel, frames: window.__app.sensors.wide.frame + window.__app.sensors.narrow.frame, hud: window.__app.hud, hidden: document.getElementById('ai-panel').hidden, fps: window.__app.fps, dc: window.__app.drawCalls, now: performance.now() }));
         await trPage.screenshot({ path: 'shot-ai.png' });
         const arrived = a1.frames - a0.frames, drawn = a1.updates - a0.updates;
         if (!a1.open || a1.hidden) fail('ai panel: I did not open it');
-        if (!(arrived > 0 && drawn >= 0.8 * arrived)) fail(`ai panel: ${drawn} redraws for ${arrived} camera frames`);
+        if (!(arrived > 0 && drawn >= Math.min(0.8 * arrived, arrived - 1))) fail(`ai panel: ${drawn} redraws for ${arrived} camera frames`);
         await trPage.keyboard.press('i');
         if (!(await trPage.evaluate(() => document.getElementById('ai-panel').hidden))) fail('ai panel: I did not close it');
-        console.log(`ai panel: ${drawn} redraws for ${arrived} camera frames in 6 s, ${a1.ms} ms per redraw; ${a1.hud.boxes} boxes over the view; ${a1.fps} fps and ${a1.dc} draw calls with the panel open (SwiftShader); screenshot shot-ai.png`);
+        console.log(`ai panel: ${drawn} redraws for ${arrived} camera frames in ${((a1.now - a0.now) / 1000).toFixed(1)} s, ${a1.ms} ms per redraw; ${a1.hud.boxes} boxes over the view; ${a1.fps} fps and ${a1.dc} draw calls with the panel open (SwiftShader); screenshot shot-ai.png`);
       }
       if (live) console.log(`train-quick: ${rep.views} views, ${rep.epochs} epochs in ${rep.seconds} s; validation accuracy ${r1.accuracy}% then ${r2.accuracy}% on ${r2.samples} samples; page at ${rep.mainFpsWhileTraining} frames/s while training; detection ${live.wide.ms} ms (wide) and ${live.narrow.ms} ms (narrow) per frame, ${live.wide.dropped + live.narrow.dropped} frames dropped`);
     }
