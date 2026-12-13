@@ -130,6 +130,7 @@ async function carViewChecks(page) {
   if (r.view !== 'chase') fail(`car views: C from free gave ${r.view}, expected chase`);
   // The AI panel starts closed and off screen (it once covered the view, empty, until I was pressed).
   if (!(await page.evaluate(() => getComputedStyle(document.getElementById('ai-panel')).display === 'none'))) fail('ai panel: displayed before I was pressed');
+  await orbitChecks(page);
 
   // Since M3.6 the expert waits for lights and traffic, and a slow software renderer runs few
   // simulation steps per second, so give it up to a minute more to get going.
@@ -163,6 +164,54 @@ async function carViewChecks(page) {
   if (!(k0 >= 1 && k1 <= 2.5)) fail(`cockpit camera: distance to the rear axle ${k0.toFixed(2)}–${k1.toFixed(2)} m, expected 1–2.5 m`);
   const top = Math.max(...chaseRun.concat(cockpitRun).map((s) => s.speed));
   console.log(`car views: chase ${c0.toFixed(2)}–${c1.toFixed(2)} m, cockpit ${k0.toFixed(2)}–${k1.toFixed(2)} m, car moved ${moved.toFixed(1)} m, top speed ${(top * 3.6).toFixed(1)} km/h; screenshots shot-chase.png, shot-cockpit.png`);
+}
+
+// Orbiting the chase view (M5.1, #90): a drag turns the main view round the car, F, L and R jump
+// to the front and the sides, K toggles the lanes, and the car's sensor cameras stay on their
+// mounts throughout.
+async function orbitChecks(page) {
+  const side = () => page.evaluate(() => {
+    const c = window.__app.car, e = window.__app.eye, dx = e.x - c.x, dz = e.z - c.z;
+    return { ahead: dx * Math.cos(c.heading) + dz * Math.sin(c.heading), right: -dx * Math.sin(c.heading) + dz * Math.cos(c.heading), ...window.__app.chase() };
+  });
+  // The camera follows a spring: wait until it has nearly reached the new place.
+  const settle = (test) => page.waitForFunction(test, null, { timeout: 30000 }).then(() => true, () => false);
+  const v = page.viewportSize();
+  await page.mouse.move(v.width / 2, v.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(v.width / 2 + 260, v.height / 2 - 40, { steps: 8 });
+  await page.mouse.up();
+  const dragged = await side();
+  if (!(Math.abs(dragged.yaw) > 0.5 && dragged.preset === null)) fail(`orbit: a 260 px drag gave yaw ${dragged.yaw.toFixed(2)}`);
+  const mount = await page.evaluate(async () => {
+    const m0 = window.__app.sensorMount('wide');
+    const t0 = performance.now();
+    while (window.__app.sensorMount('wide').frame === m0.frame && performance.now() - t0 < 20000) await new Promise((r) => setTimeout(r, 50));
+    return window.__app.sensorMount('wide');
+  });
+  if (!(mount && Math.abs(mount.forward - 1.9) < 0.01 && Math.abs(mount.right) < 0.01 && Math.abs(mount.up - 1.7) < 0.01)) fail(`orbit: the wide sensor camera left its mount: ${JSON.stringify(mount)}`);
+  await page.keyboard.press('f');
+  const okF = await settle(() => { const c = window.__app.car, e = window.__app.eye; return (e.x - c.x) * Math.cos(c.heading) + (e.z - c.z) * Math.sin(c.heading) > 5; });
+  const f = await side();
+  await page.screenshot({ path: 'shot-front.png' });
+  await page.keyboard.press('l');
+  const okL = await settle(() => { const c = window.__app.car, e = window.__app.eye; return -(e.x - c.x) * Math.sin(c.heading) + (e.z - c.z) * Math.cos(c.heading) > 5; });
+  const l = await side();
+  await page.keyboard.press('r');
+  const okR = await settle(() => { const c = window.__app.car, e = window.__app.eye; return -(e.x - c.x) * Math.sin(c.heading) + (e.z - c.z) * Math.cos(c.heading) < -5; });
+  const rr = await side();
+  await page.keyboard.press('r');
+  const back = await side();
+  if (!(okF && f.preset === 'front')) fail(`orbit: F left the camera ${f.ahead.toFixed(1)} m ahead of the car (${f.preset})`);
+  if (!(okL && l.preset === 'left')) fail(`orbit: L left the camera ${l.right.toFixed(1)} m to the right (${l.preset})`);
+  if (!(okR && rr.preset === 'right')) fail(`orbit: R left the camera ${rr.right.toFixed(1)} m to the right (${rr.preset})`);
+  if (back.preset !== 'behind') fail(`orbit: R again gave ${back.preset}, expected behind`);
+  const lanes0 = await page.evaluate(() => window.__app.lanesShown());
+  await page.keyboard.press('k');
+  const lanes1 = await page.evaluate(() => window.__app.lanesShown());
+  await page.keyboard.press('k');
+  if (lanes1 === lanes0) fail('orbit: K did not toggle the lane overlay');
+  console.log(`orbit: drag yaw ${dragged.yaw.toFixed(2)} rad, wide sensor still at ${mount.forward.toFixed(2)} m forward, ${mount.up.toFixed(2)} m up; F ${f.ahead.toFixed(1)} m ahead, L ${l.right.toFixed(1)} m right, R ${rr.right.toFixed(1)} m right, R again behind; K toggles lanes; screenshot shot-front.png`);
 }
 
 // Traffic (M3.2, #51): 30 cars drive, nobody runs a red light, and the screenshot shows them.

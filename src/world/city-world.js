@@ -34,7 +34,7 @@ export function createCityWorld(seed, { showLanes = false } = {}) {
   group.add(houses.mesh);
   const trees = buildGreeneryMeshes(city, green, solid);
   for (const mesh of trees.meshes) group.add(mesh);
-  // The lane overlay is always built and only shown on request (#lanes, or the L key).
+  // The lane overlay is always built and only shown on request (#lanes, or the K key).
   const laneOverlay = buildLaneOverlay(lanes);
   laneOverlay.visible = showLanes;
   group.add(laneOverlay);

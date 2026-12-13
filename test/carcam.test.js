@@ -42,3 +42,55 @@ test('chase camera settles behind the car with no overshoot', () => {
   for (let i = 0; i < 50; i++) chase.update(car, 0.1);
   assert.ok(Math.abs(cam.position.x - 52.5) < 0.01);
 });
+
+// M5.1 (#90): the main view orbits the car (drag, scroll) and has quick views. The car's own
+// cameras are separate objects (sensors/rig.js) and never read the chase camera.
+test('chase orbit: any drag keeps the camera at its distance from the look point, looking at the car', () => {
+  const cam = new THREE.PerspectiveCamera();
+  const chase = new ChaseCamera(cam);
+  const car = { x: 5, z: -3, heading: 0.7 };
+  const look = new THREE.Vector3(), toCar = new THREE.Vector3();
+  for (const [dx, dy] of [[0, 0], [120, 0], [-400, 30], [900, -200], [37, 500]]) {
+    chase.orbit(dx, dy);
+    chase.snap(car);
+    chase.lookGoal(car, look);
+    const d = cam.position.distanceTo(look);
+    assert.ok(Math.abs(d - chase.base.dist) < 1e-9, `distance ${d}`);
+    assert.ok(cam.position.y > chase.opts.lookUp, 'never below the look point');
+    // The car is in front of the camera.
+    cam.getWorldDirection(dir);
+    toCar.set(car.x - cam.position.x, 1 - cam.position.y, car.z - cam.position.z).normalize();
+    assert.ok(dir.dot(toCar) > 0.8, `the car is in view after drag ${dx}, ${dy}`);
+  }
+  chase.zoomBy(2);
+  chase.snap(car);
+  assert.ok(Math.abs(cam.position.distanceTo(chase.lookGoal(car, look)) - 2 * chase.base.dist) < 1e-9, 'scroll moves it away');
+  chase.zoomBy(100);
+  assert.equal(chase.zoom, 3, 'zoom is limited');
+});
+
+test('chase presets: F in front looking back, L and R to the side, the same key again returns', () => {
+  const cam = new THREE.PerspectiveCamera();
+  const chase = new ChaseCamera(cam);
+  const car = { x: 0, z: 0, heading: 0 };          // facing +x; +z is the car's right
+  const side = () => { chase.snap(car); cam.getWorldDirection(dir); return { x: cam.position.x, z: cam.position.z, dx: dir.x, dz: dir.z }; };
+  const behind = side();
+  assert.ok(behind.x < -7 && Math.abs(behind.z) < 1e-9 && behind.dx > 0.9, 'starts behind, looking forward');
+  chase.setPreset('front');
+  const f = side();
+  assert.ok(Math.abs(f.x + behind.x) < 1e-9 && f.dx < -0.9, 'F mirrors the chase view');
+  chase.setPreset('left');
+  const l = side();
+  assert.ok(l.z > 7 && l.dz < -0.9, 'L: camera on the right, looking left past the car');
+  chase.setPreset('right');
+  const r = side();
+  assert.ok(r.z < -7 && r.dz > 0.9, 'R: camera on the left, looking right');
+  assert.equal(chase.setPreset('right'), 'behind', 'R again returns');
+  const back = side();
+  assert.ok(Math.abs(back.x - behind.x) < 1e-9 && Math.abs(back.z - behind.z) < 1e-9);
+  // A preset stays with the car as it turns.
+  chase.setPreset('front');
+  car.heading = Math.PI / 2;
+  const turned = side();
+  assert.ok(turned.z > 7 && turned.dz < -0.9, 'still in front after a quarter turn');
+});
