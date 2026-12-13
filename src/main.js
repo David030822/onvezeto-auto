@@ -43,6 +43,8 @@ import { PerceptionScore } from './truth/score.js';
 import { sceneObjects } from './truth/objects.js';
 import { visibleObjects } from './truth/visible.js';
 import { Hud } from './ui/hud.js';
+import { DemoRecorder, DEMO } from './train/demos.js';
+import { INPUT_SIZE, fillInputs, lightAhead, leadAhead } from './driving/inputs.js';
 import { mulberry32 } from './noise.js';
 import { CLASSES } from './perception/classes.js';
 
@@ -59,6 +61,7 @@ const SCORE = /perception/.test(hash);                  // the M4 exit run: trai
 const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-dump.mjs, tools/perception-lab.mjs)
 const TRAIN = /train/.test(hash) || (SCORE && !DUMP);                       // collect, train the perception network, then drive (M4.4)
 const DATASET_RUN = /dataset/.test(hash);               // collect the perception dataset and report it (M4.3)
+const DEMOS_RUN = /demos/.test(hash);                   // record the expert's demonstrations and report them (M5.2)
 const SYNC_READ = /syncread/.test(hash);
 const AI_PANEL = /(^#|[#-])ai($|-)/.test(hash);           // open the "what the AI sees" panel at start (M4.7; also the I key)
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
@@ -196,6 +199,7 @@ freecam.onKey = (k) => {
 // takes as many steps as the time it covers.
 // simClock is the simulation time in seconds, advanced only in fixed steps; the lights run on it.
 let simTime = 0, simClock = 0, spin = 0;
+let simHook = null;                                        // called after every fixed step (the demo recorder, M5.2)
 function stepCar(dt) {
   simTime += dt;
   while (simTime >= STEP) {
@@ -216,6 +220,7 @@ function stepCar(dt) {
     spin += (vehicle.distance - before) / CAR.wheelRadius;
     if (people) people.step(simClock, carRecords);
     if (referee) referee.check(simClock);
+    if (simHook) simHook(simClock);
   }
   if (people) peopleMesh.update(people.people);
   if (trafficMesh) trafficMesh.update(traffic ? traffic.agents : [], world.parked);
@@ -343,6 +348,7 @@ async function start() {
   placeReferee();
   placeSensors();
   if (DATASET_RUN) { await runDataset(); return; }
+  if (DEMOS_RUN && rig && traffic) { if (TRAIN) await runTraining(); await runDemos(); return; }
   if (TRAIN && rig) await runTraining();
   if (SCORE && rig) { await runPerceptionScore(); return; }
   setView('chase');
@@ -536,6 +542,80 @@ async function runPerceptionScore() {
   state.perceptionScore = { seconds, wallSeconds: +((performance.now() - t0) / 1000).toFixed(1), detectMsPerTick: +(detectMs / (seconds / dt)).toFixed(1), ...score.report() };
   progress('Kész', 'Felismerés mérve', 1);
   state.phase = 'done';
+}
+
+// #demos (M5.2, #91): the expert drives this page's own city in fast-forward, pushed off its line
+// now and then; every 0.25 s the car's wide camera (and, with trained perception, both cameras
+// through the detector and the tracker) fills the driving network's inputs, and the expert's
+// steering and target speed are the labels. #demos-quick records 200 samples; #train-demos trains
+// perception first so the tracks, the light state and the lead gap are filled too.
+async function runDemos() {
+  state.phase = 'demos';
+  const count = QUICK ? 200 : 4000;
+  const g = new EgoGrid(), trk = new Tracker(), tracks = [];
+  const pose = { t: 0, x: 0, z: 0, heading: 0 }, lightOut = { cls: 0, distance: 0 }, leadOut = { gap: 0, speed: 0 };
+  const observe = (ctx, out, offset, v) => fillInputs(out, offset, g.data,
+    { ...v, light: lightAhead(tracks, pose, lightOut), lead: leadAhead(tracks, pose, leadOut) });
+  const rec = new DemoRecorder({ seed, capacity: count, inputSize: INPUT_SIZE, observe });
+  const ctx = { traffic, car: vehicle, expert };
+  simHook = (t) => rec.step(t, ctx);
+  let captureMs = 0, detectMs = 0, gridMs = 0, crashes = 0;
+  const crashesBefore = events.counts.collision;
+  const t0 = performance.now();
+  while (!rec.full) {
+    stepCar(DEMO.interval);
+    signals.update(simClock);
+    pose.t = simClock; pose.x = vehicle.x; pose.z = vehicle.z; pose.heading = vehicle.heading;
+    let tc = performance.now();
+    rig.captureAt('wide', vehicle.x, vehicle.z, vehicle.heading);
+    if (runner) rig.captureAt('narrow', vehicle.x, vehicle.z, vehicle.heading);
+    captureMs += performance.now() - tc;
+    if (runner) {
+      tc = performance.now();
+      const [hw, hn] = await Promise.all([runner.detectNow('wide', rig.cams.wide, pose), runner.detectNow('narrow', rig.cams.narrow, pose)]);
+      trk.update((hw || []).concat(hn || []), simClock);
+      trk.confirmed(simClock, tracks);
+      detectMs += performance.now() - tc;
+    }
+    tc = performance.now();
+    g.clear();
+    g.paintFrame(rig.cams.wide, vehicle);
+    g.paintTracks(tracks, vehicle);
+    gridMs += performance.now() - tc;
+    rec.sample(simClock, ctx);
+    if (rec.count % 20 === 0) {
+      progress('Bemutató vezetés rögzítése', `${rec.count} / ${count} minta`, rec.count / count);
+      await nextFrame();
+    }
+  }
+  simHook = null;
+  rec.stop(ctx);
+  crashes = events.counts.collision - crashesBefore;
+  const r = rec.result();
+  let pushed = 0, h = 0x811c9dc5;
+  for (let i = 0; i < r.count; i++) pushed += r.perturbed[i];
+  const lb = new Uint8Array(r.labels.buffer, r.labels.byteOffset, r.labels.byteLength);
+  for (let i = 0; i < lb.length; i++) h = Math.imul(h ^ lb[i], 16777619) >>> 0;
+  const wall = (performance.now() - t0) / 1000;
+  state.demoData = r;                                     // the driving network trains on it (M5.3)
+  state.demos = {
+    count: r.count, simulatedSeconds: +simClock.toFixed(1), wallSeconds: +wall.toFixed(1), msPerSample: +((wall * 1000) / r.count).toFixed(1),
+    captureMsPerSample: +(captureMs / r.count).toFixed(1), gridMsPerSample: +(gridMs / r.count).toFixed(2), detectMsPerSample: +(detectMs / r.count).toFixed(1),
+    perception: !!runner, pushes: r.pushes, pushedShare: +(pushed / r.count).toFixed(3), crashes, labelHash: h.toString(16).padStart(8, '0'),
+    groundSeen: +(meanChannel(r, CH.ground)).toFixed(3), paintSeen: +(meanChannel(r, CH.paint)).toFixed(4),
+  };
+  progress('Kész', `${r.count} minta`, 1);
+  state.phase = 'done';
+}
+// Mean of one grid channel over all samples: a check that the camera grids are not empty.
+function meanChannel(r, ch) {
+  const n = GRID.size * GRID.size, C = GRID.channels;
+  let sum = 0;
+  for (let i = 0; i < r.count; i++) {
+    const o = i * r.inputSize;
+    for (let k = 0; k < n; k++) sum += r.inputs[o + k * C + ch];
+  }
+  return sum / (r.count * n);
 }
 
 // Stable ids for truth objects across frames in a dump (the tracker is scored per object).

@@ -70,7 +70,7 @@ export function formatRun(r) {
  * with the referee (collisions.js) watching. Returns the event log and the ego car's figures.
  * Builds the city's layout (buildings and greenery decide where the parking bays go) but no meshes.
  * @param {{seed:number, seconds:number, cars?:number, people?:number, parked?:boolean,
- *          onStep?:(t:number)=>void, now?:()=>number}} opts
+ *          onStep?:(t:number, ctx:object)=>void, now?:()=>number}} opts
  */
 export async function runCity({ seed, seconds, cars = 30, people = 50, parked = true, solid = true, onStep = null, now = () => performance.now() }) {
   // Loaded here, not at the top: these modules import three for their meshes, and the plain
@@ -111,6 +111,9 @@ export async function runCity({ seed, seconds, cars = 30, people = 50, parked = 
 
   const steps = Math.round(seconds / STEP);
   let maxLateral = 0, t = 0;
+  // What onStep may look at (M5.2: the demonstration recorder perturbs the ego car through the
+  // traffic and reads the expert's labels).
+  const ctx = { car, expert, traffic, lights, walkers, graph, city, log };
   const t0 = now();
   for (let i = 0; i < steps; i++) {
     t = (i + 1) * STEP;
@@ -120,7 +123,7 @@ export async function runCity({ seed, seconds, cars = 30, people = 50, parked = 
     referee.check(t);
     const e = Math.abs(expert.lateral);
     if (e > maxLateral) maxLateral = e;
-    if (onStep) onStep(t);
+    if (onStep) onStep(t, ctx);
   }
   const wall = (now() - t0) / 1000;
   const egoEvents = log.list.filter((e) => e.agents.includes('ego'));
