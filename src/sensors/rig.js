@@ -39,6 +39,15 @@ export const RIG = Object.freeze({
   narrow: Object.freeze({ width: 192, height: 120, fov: verticalFov(24, 192, 120), near: 0.3, far: 400, forward: 1.9, up: 1.75, pitch: 5 }),
 });
 
+/**
+ * Slow-GPU mode (chosen by David, #78): when the page draws a frame less often than every
+ * `enterMs` (below 10 frames/s, smoothed), the rig starts a capture at most every `intervalMs`, so
+ * the city keeps moving and the sensors deliver fewer images rather than stalling everything. It
+ * leaves the mode below `exitMs`. On the GitHub runner's software GPU (1–3 frames/s) the full
+ * schedule queued seconds of GPU work and froze the main view; real GPUs never get near this.
+ */
+export const SLOW = Object.freeze({ enterMs: 100, exitMs: 80, intervalMs: 2000 });
+
 export class SensorRig {
   /**
    * @param {THREE.WebGLRenderer} renderer
@@ -47,8 +56,13 @@ export class SensorRig {
    *   hide: objects that must not appear in the sensor images (the car's own body: the cameras
    *   sit on it). async false reads back synchronously, as the drone did.
    */
-  constructor(renderer, scene, { rate = RIG.rate, async = true, hide = [], cameras = { wide: RIG.wide, narrow: RIG.narrow } } = {}) {
+  constructor(renderer, scene, { rate = RIG.rate, async = true, hide = [], cameras = { wide: RIG.wide, narrow: RIG.narrow }, now = () => performance.now() } = {}) {
     this.rate = rate;
+    this.now = now;                   // wall clock in ms (injectable for tests)
+    this.frameMs = 0;                 // smoothed wall time between update() calls
+    this.slow = false;                // slow-GPU mode (SLOW)
+    this._lastCall = 0;
+    this._lastStart = -Infinity;
     this.async = async;
     this.hide = hide;
     this._hidden = hide.map(() => true);
@@ -92,6 +106,11 @@ export class SensorRig {
    * @returns {string|null} the name of a camera whose new image arrived in this call
    */
   update(t, car) {
+    const now = this.now();
+    if (this._lastCall) this.frameMs += (now - this._lastCall - this.frameMs) * 0.2;
+    this._lastCall = now;
+    if (!this.slow && this.frameMs > SLOW.enterMs) this.slow = true;
+    else if (this.slow && this.frameMs < SLOW.exitMs) this.slow = false;
     let arrived = null, inFlight = false;
     for (const name of this.names) {
       const cam = this.cams[name];
@@ -106,6 +125,8 @@ export class SensorRig {
     // fewer images instead of falling further behind. On the GitHub runner's software GPU, two
     // captures in flight built up seconds of queued work and stalled the main view as well.
     if (inFlight || t < this.due) return arrived;
+    if (this.slow && now - this._lastStart < SLOW.intervalMs) return arrived;
+    this._lastStart = now;
     const name = this.names[this.next];
     const cam = this.cams[name];
     this.due = Math.max(t, this.due + 1 / (this.rate * this.names.length));
@@ -126,15 +147,16 @@ export class SensorRig {
   /**
    * Captures camera `name` from where the car stands now and resolves when the image is in (tests
    * and measurements only). WebGL updates a fence only between tasks, so this has to yield rather
-   * than spin. Resolves false after 5 s without the image.
+   * than spin. Resolves false after 5 s without the image (each wait).
    */
   async captureNow(name, car) {
     const cam = this.cams[name];
     const t0 = performance.now();
-    const settle = async () => {
+    // Each wait (an earlier capture still in flight, then this one) gets its own 5 s.
+    const settle = async (from = performance.now()) => {
       while (cam.pending && !cam.poll(true)) {
         this.lastCapture.polls++;
-        if (performance.now() - t0 > 5000) return false;
+        if (performance.now() - from > 5000) return false;
         await new Promise((r) => setTimeout(r, 4));
       }
       return true;
