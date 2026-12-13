@@ -32,7 +32,10 @@ import { EventLog } from './sim/events.js';
 import { CollisionMonitor } from './sim/collisions.js';
 import { buildSolidWorld } from './sim/solid.js';
 import { SensorRig } from './sensors/rig.js';
-import { collectDataset, newDataset, packDataset, DATASET } from './train/perception.js';
+import { collectDataset, newDataset, packDataset, trainPerception, DATASET, TRAINING } from './train/perception.js';
+import { PerceptionRunner } from './perception/runner.js';
+import { perceptionNet } from './perception/net.js';
+import perceptionWorkerCode from 'worker:./perception/worker.js';
 import { mulberry32 } from './noise.js';
 import { CLASSES } from './perception/classes.js';
 
@@ -45,6 +48,7 @@ const LIGHTS = /lights/.test(hash);                     // signal states on the 
 const CARS = Number((hash.match(/cars(\d+)/) || [])[1] ?? 30);   // other cars (M3.2), #cars0 for none
 const PEOPLE = Number((hash.match(/people(\d+)/) || [])[1] ?? 50);  // pedestrians (M3.4), #people0 for none
 const SENSORS = !/nosensors/.test(hash);                // the car's cameras (M4.1); #nosensors turns them off
+const TRAIN = /train/.test(hash);                       // collect, train the perception network, then drive (M4.4)
 const DATASET_RUN = /dataset/.test(hash);               // collect the perception dataset and report it (M4.3)
 const SYNC_READ = /syncread/.test(hash);                // read the cameras back synchronously, to compare
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
@@ -214,7 +218,10 @@ function loop(now) {
   else freecam.update(dt);
   renderer.render(scene, camera);
   mainCalls = renderer.info.render.calls; mainTriangles = renderer.info.render.triangles;   // before the sensor passes
-  if (rig) rig.update(now / 1000, vehicle);                // after the main view, so it is never late
+  if (rig) {
+    const arrived = rig.update(now / 1000, vehicle);       // after the main view, so it is never late
+    if (arrived && runner) runner.submit(arrived, rig.cams[arrived], rig.frames[arrived]);
+  }
   if (now - mapT > CONFIG.minimapInterval) {
     mapT = now;
     const halfFov = Math.atan(Math.tan((camera.fov * Math.PI) / 360) * camera.aspect);
@@ -275,6 +282,7 @@ async function start() {
   placeReferee();
   placeSensors();
   if (DATASET_RUN) { await runDataset(); return; }
+  if (TRAIN && rig) await runTraining();
   setView('chase');
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
@@ -330,13 +338,52 @@ function placeTraffic() {
   state.trafficCar = (i) => { const r = traffic.objects[i]; return { x: r.x, z: r.z, heading: r.heading, speed: r.speed }; };
 }
 
-// #dataset (M4.3): collects the self-labelled perception dataset with the car's own cameras and
-// reports its size per class, its hash and how long it took. #dataset-quick takes fewer views.
-async function runDataset() {
+// #train (M4.4): collect the dataset with the car's cameras, train the perception network in a
+// worker in two rounds, then drive with detection running in one worker per camera. Until the
+// weights are bundled (M5), perception runs only after #train.
+let runner = null;
+async function runTraining() {
   state.phase = 'collect';
   const views = QUICK ? DATASET.quickViews : DATASET.views;
-  const rand = mulberry32(seed * 7919 + 13);
+  const epochs = QUICK ? TRAINING.quickEpochs : TRAINING.epochs;
+  runner = new PerceptionRunner(perceptionWorkerCode, rig.names);
+  runner.onError = (err) => { console.error(err); state.perception.error = String(err.message || err); };
+  const net = perceptionNet(mulberry32(seed));
+  const titles = { collect: 'Tanítóadatok gyűjtése', train: 'Neurális háló tanítása', mine: 'Nehéz esetek gyűjtése' };
+  // Frames the page draws while the worker trains: the main thread must stay free.
+  let ticks = 0, ticking = false, tickMs = 0, tickStart = 0;
+  const tick = () => { if (!ticking) return; ticks++; requestAnimationFrame(tick); };
   const ctx = {
+    ...datasetContext(),
+    onPhase: (ph, detail, f) => {
+      if (state.phase !== ph) {
+        if (ph === 'train') { ticking = true; tickStart = performance.now(); requestAnimationFrame(tick); }
+        else if (ticking) { ticking = false; tickMs += performance.now() - tickStart; }
+      }
+      state.phase = ph;
+      // Bar: collect 0–30%, first training 30–50%, mining 50–70%, second training 70–100%.
+      const bar = ph === 'collect' ? 0.3 * f : ph === 'mine' ? 0.5 + 0.2 * f : f <= 0.5 ? 0.3 + 0.4 * f : 0.7 + 0.6 * (f - 0.5);
+      progress(titles[ph], detail, bar);
+    },
+  };
+  const { weights, report } = await trainPerception(ctx, runner, { seed, views, epochs, net });
+  if (ticking) { ticking = false; tickMs += performance.now() - tickStart; }
+  report.mainFpsWhileTraining = +((ticks * 1000) / Math.max(1, tickMs)).toFixed(1);
+  await runner.load(weights);
+  state.perception = { report: summarise(report), live: {} };
+  state.phase = 'world';
+}
+function summarise(r) {
+  const pct = (v) => (v === null ? null : Math.round(v * 1000) / 10);
+  return {
+    views: r.views, epochs: r.epochs, seconds: +r.seconds.toFixed(1), collectSeconds: +r.collectSeconds.toFixed(1), mineSeconds: +r.mineSeconds.toFixed(1),
+    mainFpsWhileTraining: r.mainFpsWhileTraining,
+    rounds: r.rounds.map((x) => ({ samples: x.samples, seconds: +x.seconds.toFixed(1), samplesPerSecond: x.samplesPerSecond,
+      accuracy: pct(x.accuracy), recall: x.recall.map(pct), precision: x.precision.map(pct), train: x.train, val: x.val, confusion: x.confusion })),
+  };
+}
+function datasetContext() {
+  return {
     rig, graph: world.lanes,
     truth: () => ({
       cars: (traffic ? traffic.objects : []).concat(world.parked),
@@ -346,6 +393,17 @@ async function runDataset() {
     setLightTime: (t) => signals.update(t),
     advance: (sec) => stepCar(sec),
     yieldFrame: nextFrame,
+  };
+}
+
+// #dataset (M4.3): collects the self-labelled perception dataset with the car's own cameras and
+// reports its size per class, its hash and how long it took. #dataset-quick takes fewer views.
+async function runDataset() {
+  state.phase = 'collect';
+  const views = QUICK ? DATASET.quickViews : DATASET.views;
+  const rand = mulberry32(seed * 7919 + 13);
+  const ctx = {
+    ...datasetContext(),
     onProgress: (i, total, n) => progress('Tanítóadatok gyűjtése', `${i} / ${total} nézet · ${n} minta`, i / total),
   };
   const data = newDataset();
@@ -397,6 +455,15 @@ function sensorImageOf(cam) {
 function sensorStats(ms) {
   state.sensors.slow = rig.slow;
   state.sensors.frameMs = +rig.frameMs.toFixed(1);
+  if (runner && runner.ready) {
+    const p = state.perception.live;
+    for (const name of runner.cameras) {
+      const l = runner.lanes[name], q = p[name] || (p[name] = {});
+      q.hz = +(((l.done - (q.done || 0)) * 1000) / ms).toFixed(1);
+      q.done = l.done; q.dropped = l.dropped; q.ms = +l.ms.toFixed(1); q.hits = l.hits.length;
+      q.classes = l.hits.map((h) => h.cls);
+    }
+  }
   for (const name of rig.names) {
     const f = rig.frames[name], s = state.sensors[name];
     s.hz = +(((f.frame - sensorFrames[name]) * 1000) / ms).toFixed(1);
