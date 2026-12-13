@@ -32,11 +32,13 @@ export class ChaseCamera {
    * @param {THREE.PerspectiveCamera} camera
    * @param {{back:number, up:number, ahead:number, lookUp:number, omega:number}} opts  the camera
    *   sits `back` m behind and `up` m above the rear axle and looks at a point `ahead` m in front
-   *   of it, `lookUp` m above the road. `omega` (1/s) sets how quickly it catches up.
+   *   of it, `lookUp` m above the road. `omega` (1/s) sets how quickly it swings into place.
    */
-  constructor(camera, { back = 7.5, up = 3.2, ahead = 4, lookUp = 1.0, omega = 5 } = {}) {
+  constructor(camera, { back = 7.5, up = 3.2, ahead = 4, lookUp = 1.0, omega = 5, give = 1.2, givePerAccel = 0.25 } = {}) {
     this.camera = camera;
-    this.opts = { back, up, ahead, lookUp, omega };
+    // give: at most this many metres of extra room while the car accelerates (half that when it
+    // brakes), givePerAccel metres per m/s².
+    this.opts = { back, up, ahead, lookUp, omega, give, givePerAccel };
     // Orbit (M5.1): the resting place behind the car in spherical coordinates around the look
     // point, so dragging turns it round the car and scrolling moves it closer or further. The
     // defaults reproduce the M2 chase view exactly. Relative to the car's heading, so a view from
@@ -47,11 +49,14 @@ export class ChaseCamera {
     this.zoom = 1;
     this.preset = 'behind';
     this.pos = new THREE.Vector3();
-    this.vel = new THREE.Vector3();
     this.look = new THREE.Vector3();
     this.lookVel = new THREE.Vector3();
     this.target = new THREE.Vector3();
     this._l = new THREE.Vector3();
+    this.off = new THREE.Vector3();   // camera − car, smoothed
+    this.offVel = new THREE.Vector3();
+    this.lookOff = new THREE.Vector3();
+    this.accel = 0;
   }
 
   /** Drag by (dx, dy) pixels: right turns the camera round the car, up looks from higher. */
@@ -77,10 +82,13 @@ export class ChaseCamera {
   /** Jumps to the resting place, e.g. when switching to this view. */
   snap(car) {
     this.goal(car);
-    this.pos.copy(this.target);
-    this.vel.set(0, 0, 0);
-    this.lookGoal(car, this.look);
+    this.off.set(this.target.x - car.x, this.target.y, this.target.z - car.z);
+    this.offVel.set(0, 0, 0);
+    this.lookGoal(car, this._l);
+    this.lookOff.set(this._l.x - car.x, this._l.y, this._l.z - car.z);
     this.lookVel.set(0, 0, 0);
+    this.accel = 0;
+    this._place(car);
     this.apply();
   }
 
@@ -99,18 +107,35 @@ export class ChaseCamera {
     return out.set(car.x - Math.cos(a) * o.ahead, o.lookUp, car.z - Math.sin(a) * o.ahead);
   }
 
+  /**
+   * The springs act on the camera's offset from the car, not on its place in the world, so the
+   * camera keeps its distance at any speed (David, after M5.1: a world-space spring trails by
+   * 2v/ω, 20 m at 180 km/h, and the car ran out of the front view). What is smoothed is the
+   * swing as the car turns or the view is orbited, plus a little give, at most `give` m, while the
+   * car speeds up or brakes, so acceleration can still be felt.
+   */
   update(car, dt) {
     const o = this.opts;
     this.goal(car);
-    spring(this.pos, this.vel, 'x', this.target.x, o.omega, dt);
-    spring(this.pos, this.vel, 'y', this.target.y, o.omega, dt);
-    spring(this.pos, this.vel, 'z', this.target.z, o.omega, dt);
+    // Smoothed acceleration (the vehicle's own, m/s²); 0 for poses that carry none.
+    this.accel += ((car.accel || 0) - this.accel) * Math.min(1, dt * 4);
+    const give = Math.max(-o.give / 2, Math.min(o.give, this.accel * o.givePerAccel));
+    const c = Math.cos(car.heading), s = Math.sin(car.heading);
+    spring(this.off, this.offVel, 'x', this.target.x - car.x - c * give, o.omega, dt);
+    spring(this.off, this.offVel, 'y', this.target.y, o.omega, dt);
+    spring(this.off, this.offVel, 'z', this.target.z - car.z - s * give, o.omega, dt);
     // The look point follows faster than the body of the camera, so the car stays centred.
     const l = this.lookGoal(car, this._l);
-    spring(this.look, this.lookVel, 'x', l.x, o.omega * 2, dt);
-    spring(this.look, this.lookVel, 'z', l.z, o.omega * 2, dt);
-    this.look.y = o.lookUp;
+    spring(this.lookOff, this.lookVel, 'x', l.x - car.x, o.omega * 2, dt);
+    spring(this.lookOff, this.lookVel, 'z', l.z - car.z, o.omega * 2, dt);
+    this.lookOff.y = o.lookUp;
+    this._place(car);
     this.apply();
+  }
+
+  _place(car) {
+    this.pos.set(car.x + this.off.x, this.off.y, car.z + this.off.z);
+    this.look.set(car.x + this.lookOff.x, this.lookOff.y, car.z + this.lookOff.z);
   }
 
   apply() {

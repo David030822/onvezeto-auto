@@ -147,13 +147,17 @@ async function carViewChecks(page) {
   if (!(ex.maxLateral < 0.6)) fail(`expert: lateral error reached ${ex.maxLateral} m`);
   await page.keyboard.press('m');
   const manual = await page.evaluate(() => window.__app.driver);
-  // The gear selector (after M4): Cmd moves it down to N, Shift back up to D; the panel shows it.
+  // The gear selector (after M4): Cmd moves it down to N at any time; back up to D only standing
+  // with the brake held. The panel shows it.
   const gearShown = (g) => page.waitForFunction((g) => document.getElementById('st-gear').textContent === g, g, { timeout: 10000 }).then(() => g, () => null);
   await page.keyboard.press('Meta');
   const gN = await gearShown('N');
+  await page.keyboard.down('ArrowDown');
+  const stopped = await page.waitForFunction(() => Math.abs(window.__app.car.speed) < 0.1, null, { timeout: 60000 }).then(() => true, () => false);
   await page.keyboard.press('Shift');
   const gD = await gearShown('D');
-  if (gN !== 'N' || gD !== 'D') fail(`gears: Cmd then Shift showed ${gN} then ${gD}, expected N then D`);
+  await page.keyboard.up('ArrowDown');
+  if (gN !== 'N' || !stopped || gD !== 'D') fail(`gears: Cmd showed ${gN}; braked to a stop ${stopped}; Shift with the brake showed ${gD}; expected N, true, D`);
   await page.keyboard.press('m');
   const back = await page.evaluate(() => window.__app.driver);
   if (manual !== 'manual' || back !== 'expert') fail(`expert: M toggled to ${manual} then ${back}`);

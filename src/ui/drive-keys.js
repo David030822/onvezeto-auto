@@ -7,8 +7,8 @@ const KEYS = { up: ['arrowup', 'w'], down: ['arrowdown', 's'], left: ['arrowleft
 
 /** Selector positions from bottom to top. */
 export const GEARS = ['R', 'N', 'D'];
-/** m/s: R and D engage only below this, as a real selector refuses reverse while rolling forwards. */
-export const SHIFT_SPEED = 0.5;
+/** m/s: "standing" for the selector: R and D engage only below this, with the brake held. */
+export const SHIFT_SPEED = 0.2;
 
 export class DriveKeys {
   constructor({ maxLateral = 7.5, maxSpeed = Infinity } = {}) {
@@ -37,15 +37,20 @@ export class DriveKeys {
     window.addEventListener('blur', () => this.keys.clear());
   }
 
-  /** Moves the selector `steps` positions up (positive) or down at the given speed (m/s). */
+  /**
+   * Moves the selector `steps` positions up (positive) or down at the given speed (m/s). R and D
+   * engage only with the car standing and the brake (↓) held, as a real selector asks for the
+   * foot on the brake (David, after #88); N is always allowed.
+   */
   shift(steps, speed) {
+    const engage = Math.abs(speed) < SHIFT_SPEED && this.held(KEYS.down);
     let i = GEARS.indexOf(this.gear);
     for (; steps > 0 && i < GEARS.length - 1; steps--) {
-      if (GEARS[i + 1] === 'D' && speed < -SHIFT_SPEED) break;   // still rolling backwards
+      if (GEARS[i + 1] !== 'N' && !engage) break;
       i++;
     }
     for (; steps < 0 && i > 0; steps++) {
-      if (GEARS[i - 1] === 'R' && speed > SHIFT_SPEED) break;    // still rolling forwards
+      if (GEARS[i - 1] !== 'N' && !engage) break;
       i--;
     }
     this.gear = GEARS[i];
