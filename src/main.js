@@ -369,7 +369,10 @@ function driveInputs(out, gridData, tracks, pose) {
 
 function loop(now) {
   if (state.phase !== 'run') { requestAnimationFrame(loop); return; }   // paused while retraining
-  const dt = Math.min(0.1, (now - last) / 1000);
+  // Never negative: the probes set `last` from performance.now(), and on a
+  // slow software GPU the frame timestamps rAF passes in can lag that clock by a minute, which
+  // once wound the simulation back that far (the CI run of PR 101 stood still for 128 frames).
+  const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
   last = now;
   stepCar(dt);
   if (signals) state.lights.greens = signals.update(simClock);
