@@ -88,3 +88,25 @@ test('the car body is hidden only while a camera renders', () => {
   assert.equal(seen, false);
   assert.equal(body.visible, true);
 });
+
+test('slow-GPU mode: below 10 frames/s the rig starts a capture at most every 2 s, and recovers', async () => {
+  const { SLOW } = await import('../src/sensors/rig.js');
+  let clock = 0;
+  const { rig, calls } = fakeRig({ now: () => clock });
+  const car = { x: 0, z: 0, heading: 0 };
+  // 60 frames/s for 2 s: the full schedule, 10 Hz per camera.
+  for (let k = 0; k < 120; k++) { clock += 1000 / 60; rig.update(clock / 1000, car); }
+  assert.equal(rig.slow, false);
+  assert.ok(calls.length >= 38 && calls.length <= 41, `${calls.length} captures`);
+  // 2 frames/s for 20 s: slow mode, one capture per SLOW.intervalMs.
+  calls.length = 0;
+  for (let k = 0; k < 40; k++) { clock += 500; rig.update(clock / 1000, car); }
+  assert.equal(rig.slow, true);
+  assert.ok(calls.length >= 9 && calls.length <= 11, `${calls.length} captures in 20 s`);
+  assert.equal(SLOW.intervalMs, 2000);
+  // Back to 60 frames/s: the mode ends and the full rate returns.
+  calls.length = 0;
+  for (let k = 0; k < 120; k++) { clock += 1000 / 60; rig.update(clock / 1000, car); }
+  assert.equal(rig.slow, false);
+  assert.ok(calls.length >= 30, `${calls.length} captures after recovering`);
+});
