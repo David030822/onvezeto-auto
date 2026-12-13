@@ -453,6 +453,8 @@ function sensorImageOf(cam) {
   return cv.toDataURL();
 }
 function sensorStats(ms) {
+  state.sensors.slow = rig.slow;
+  state.sensors.frameMs = +rig.frameMs.toFixed(1);
   if (runner && runner.ready) {
     const p = state.perception.live;
     for (const name of runner.cameras) {
@@ -486,6 +488,9 @@ function probeDepth(name, ms) {
   const origin = cam.camera.position;
   cam.camera.getWorldDirection(probeFwd);
   probeRay.far = 300;
+  // Moving instances (traffic, people) leave an instanced mesh's bounding sphere stale, and the
+  // raycast skips the mesh by it. Test-only path, so recomputing here is fine.
+  scene.traverse((o) => { if (o.isInstancedMesh) o.computeBoundingSphere(); });
   const errs = [];
   let sky = 0, skyOk = 0;
   for (let y = H / 20; y < H; y += H / 10) {
@@ -494,9 +499,12 @@ function probeDepth(name, ms) {
       cam.toWorld(px, py, 1, probeP);
       probeDir.copy(probeP).sub(origin).normalize();
       probeRay.set(origin, probeDir);
-      const hit = probeRay.intersectObject(world.group, true).find((h) => isShown(h.object));
+      // Everything the camera renders (city, traffic, people, signals), except the car's own body.
+      const hit = probeRay.intersectObject(scene, true).find((h) => isShown(h.object) && !inHidden(h.object));
       const d = cam.depth[py * W + px];
-      if (!hit) { sky++; if (d > 300) skyOk++; continue; }
+      // Depth is along the view axis: a miss within 300 m along an oblique ray can still read as
+      // just under 300 there (this failed once on the GitHub runner, where the car stood elsewhere).
+      if (!hit) { sky++; if (d > 300 * probeDir.dot(probeFwd) - 0.5 || edgeHit(cam, origin, px, py)) skyOk++; continue; }
       errs.push(Math.abs(hit.distance * probeDir.dot(probeFwd) - d));
     }
   }
@@ -504,7 +512,23 @@ function probeDepth(name, ms) {
   return { name, ms: +ms.toFixed(2), rays: errs.length, within: errs.filter((e) => e < 0.5).length,
     median: +(errs[errs.length >> 1] || 0).toFixed(3), worst: +(errs[errs.length - 1] || 0).toFixed(3), sky, skyOk };
 }
+// A miss through the pixel centre is not sky when the pixel sits on a silhouette: a building wall
+// seen nearly edge-on fills the pixel in the image while the centre ray grazes past it (seen at
+// 225 m on seed 2026). Such a pixel counts as right when a ray through a neighbouring pixel hits.
+function edgeHit(cam, origin, px, py) {
+  for (let oy = -1; oy <= 1; oy++) {
+    for (let ox = -1; ox <= 1; ox++) {
+      if (!ox && !oy) continue;
+      cam.toWorld(px + ox, py + oy, 1, probeP);
+      probeDir.copy(probeP).sub(origin).normalize();
+      probeRay.set(origin, probeDir);
+      if (probeRay.intersectObject(scene, true).some((k) => isShown(k.object) && !inHidden(k.object))) return true;
+    }
+  }
+  return false;
+}
 function isShown(o) { for (; o; o = o.parent) if (!o.visible) return false; return true; }
+function inHidden(o) { for (; o; o = o.parent) if (rig.hide.includes(o)) return true; return false; }
 
 // Collisions, red-light runs and near misses (M3.5): the simulator's referee, for scoring only.
 // window.__app.events is the log; the panel shows its counts.
