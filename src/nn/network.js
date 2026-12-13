@@ -12,6 +12,11 @@
 //   }, mulberry32(seed));
 //
 // `relu` defaults to true on every layer except the last, which feeds the head.
+//
+// Scalar inputs beside an image (M5.3): `extras: n` puts n numbers after the image in each input
+// vector, and a `concat` layer appends them to the features at that point. The driving network:
+//   { input: [32, 32, 4], extras: 11,
+//     layers: [conv/2, conv/2, { type: 'concat' }, dense 32, dense 2], head: { type: 'huber' } }
 
 import { LAYERS } from './layers.js';
 import { HEADS } from './losses.js';
@@ -21,15 +26,18 @@ const SAVE_FORMAT = 1;
 export class Network {
   constructor(spec, rand) {
     if (typeof rand !== 'function') throw new Error('Network needs a seeded rand(), e.g. mulberry32(seed)');
-    const { input, layers, head = { type: 'softmax' } } = spec;
+    const { input, layers, extras = 0, head = { type: 'softmax' } } = spec;
     this.inputShape = input.slice();
-    this.inputSize = input[0] * input[1] * input[2];
+    this.extras = extras;
+    const imageSize = input[0] * input[1] * input[2];
+    this.inputSize = imageSize + extras;
     this.layers = [];
     let shape = this.inputShape;
     layers.forEach((cfg, i) => {
       const Layer = LAYERS[cfg.type];
       if (!Layer) throw new Error(`unknown layer type "${cfg.type}"`);
-      const layer = new Layer(shape, { relu: i < layers.length - 1, ...cfg });
+      if (cfg.type === 'concat' && i === 0) throw new Error('concat cannot be the first layer');
+      const layer = new Layer(shape, { relu: i < layers.length - 1, extras, extrasAt: imageSize, ...cfg });
       this.layers.push(layer);
       shape = layer.outShape;
     });
@@ -49,7 +57,7 @@ export class Network {
   forward(X, offset = 0) {
     const { layers } = this;
     layers[0].forward(X, offset);
-    for (let i = 1; i < layers.length; i++) layers[i].forward(layers[i - 1].out, 0);
+    for (let i = 1; i < layers.length; i++) layers[i].forward(layers[i - 1].out, 0, X, offset);
     return this.head.forward(layers[layers.length - 1].out);
   }
 
@@ -131,7 +139,9 @@ export class Network {
 
   /** The architecture as plain data; save() stores it and load() compares against it. */
   spec() {
-    return { input: this.inputShape.slice(), layers: this.layers.map((l) => l.config()), head: this.head.config() };
+    const s = { input: this.inputShape.slice(), layers: this.layers.map((l) => l.config()), head: this.head.config() };
+    if (this.extras) s.extras = this.extras;                // only when used, so older saves still match
+    return s;
   }
 
   /** Weights as plain arrays (JSON-friendly). Rounding for storage is the caller's business. */

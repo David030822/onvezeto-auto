@@ -26,15 +26,17 @@ export const BENCH_NETS = {
       head: { type: 'softmax' },
     },
   },
-  // 32 × 32 grid with 4 channels (paint colour, height, objects), two strided convolutions, a
-  // hidden layer, and two outputs (steering, target speed) under a Huber loss. Scalar inputs
-  // (speed, next turn, light state, gap) are not in the library's input yet; they add little.
+  // 32 × 32 grid with 4 channels (paint, height, objects, ground), two strided convolutions, the
+  // 12 numbers beside the grid (speed, limit, next turn, light, gap; driving/inputs.js) joined in by a
+  // concat layer, a hidden layer, and two outputs (steering, target speed) under a Huber loss.
+  // The same as driving/net.js DRIVING_SPEC (checked in test/driving.test.js).
   driving: {
-    note: 'driving candidate: 32×32×4 grid, conv 8/2, conv 16/2, dense 32, 2 outputs',
+    note: 'driving network: 32×32×4 grid + 12 numbers, conv 8/2, conv 16/2, dense 32, 2 outputs',
     spec: {
       input: [32, 32, 4],
-      layers: [{ type: 'conv', filters: 8, stride: 2 }, { type: 'conv', filters: 16, stride: 2 }, { type: 'dense', units: 32 }, { type: 'dense', units: 2 }],
-      head: { type: 'huber' },
+      extras: 12,
+      layers: [{ type: 'conv', filters: 8, stride: 2 }, { type: 'conv', filters: 16, stride: 2 }, { type: 'concat' }, { type: 'dense', units: 32 }, { type: 'dense', units: 2 }],
+      head: { type: 'huber', delta: 0.5 },
     },
   },
 };

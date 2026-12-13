@@ -420,6 +420,27 @@ try {
       await dmPage.close();
     }
 
+    // #drive-quick (M5.3, #92): demonstrations in the empty city, the driving network trained in
+    // its worker, 15 simulated s with the network at the wheel, then it keeps driving live. Too
+    // little data to drive well; this checks that the parts fit (the full #drive run is in the PR).
+    {
+      const { page: dvPage, app: dvApp } = await open(`${base}#drive-quick`, 'drive-quick');
+      const tr = dvApp && dvApp.drivingTraining, d = dvApp && dvApp.drive;
+      if (!tr || !d) fail(`drive-quick: no result (${JSON.stringify({ tr, d })})`);
+      else {
+        const c = tr.curve;
+        if (!(tr.validation.steerMae > 0 && tr.epochs === c.length && c[c.length - 1].loss < c[0].loss)) fail(`drive-quick: training ${JSON.stringify(tr)}`);
+        if (!(d.answers > 100 && d.km > 0.03 && d.collisions === 0 && Number.isFinite(d.lateral.mean))) fail(`drive-quick: drive ${JSON.stringify(d)}`);
+        if (!(dvApp.phase === 'run' && dvApp.driver === 'net')) fail(`drive-quick: after the run the network should drive (${dvApp.phase}, ${dvApp.driver})`);
+        const live = await dvPage.waitForFunction(() => window.__app.driveLive.actions > 3, null, { timeout: 60000 }).then(() => true, () => false);
+        if (!live) fail(`drive-quick: no live answers from the driving worker (${JSON.stringify(await dvPage.evaluate(() => window.__app.driveLive))})`);
+        console.log(`drive-quick: ${tr.trainSamples} samples (${tr.validationSamples} held out), ${tr.epochs} epochs in ${tr.seconds} s ` +
+          `(loss ${c[0].loss} → ${c[c.length - 1].loss}, validation steering ${tr.validation.steerMae}, speed ${tr.validation.speedMae} m/s); ` +
+          `drove ${d.km} km in ${d.seconds} s, lateral mean ${d.lateral.mean} m, max ${d.lateral.max} m, ${d.rescues} rescues, ${d.actMs} ms per answer`);
+      }
+      await dvPage.close();
+    }
+
     // #train-quick (M4.4, #73): collection, two training rounds in a worker while the page keeps
     // drawing, then detection running in one worker per camera.
     const { page: trPage, app: trApp } = await open(`${base}#train-quick`, 'train-quick');

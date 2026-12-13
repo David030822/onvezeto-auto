@@ -100,3 +100,39 @@ test('Huber loss and gradient values', async () => {
   assert.ok(Math.abs(l - (0.125 + 2.5 + 1.5)) < 1e-6);
   assert.deepEqual(Array.from(d), [0.5, 1, -1]);
 });
+
+// M5.3: the driving network's shape, scaled down. The scalars after the grid join the features
+// through a concat layer; the dense layer behind it has weights on both, and the convolutions
+// below get their gradient through the concat.
+test('concat of scalar inputs between strided convs and dense layers, Huber', () => {
+  const r = check({
+    input: [8, 8, 3],
+    extras: 5,
+    layers: [
+      { type: 'conv', filters: 3, stride: 2 }, { type: 'conv', filters: 4, stride: 2 },
+      { type: 'concat' },
+      { type: 'dense', units: 6 }, { type: 'dense', units: 2 },
+    ],
+    head: { type: 'huber', delta: 0.5 },
+  }, values(1.5), 15);
+  assert.ok(r.checked > 300);
+});
+
+test('concat: the scalars reach the output, and a network without them keeps its old spec', () => {
+  const spec = {
+    input: [4, 4, 1], extras: 2,
+    layers: [{ type: 'conv', filters: 2, stride: 2 }, { type: 'concat' }, { type: 'dense', units: 1 }],
+    head: { type: 'huber' },
+  };
+  const net = new Network(spec, mulberry32(3));
+  assert.equal(net.inputSize, 16 + 2);
+  const X = new Float32Array(net.inputSize);
+  const a = net.forward(X, 0)[0];
+  X[17] = 1;
+  const b = net.forward(X, 0)[0];
+  assert.ok(Math.abs(b - a) > 1e-6, 'the last scalar changes the output');
+  assert.equal(net.spec().extras, 2);
+  const plain = new Network({ input: [4, 4, 1], layers: [{ type: 'dense', units: 2 }] }, mulberry32(3));
+  assert.equal('extras' in plain.spec(), false);
+  assert.throws(() => new Network({ input: [4, 4, 1], layers: [{ type: 'concat' }, { type: 'dense', units: 1 }], extras: 1 }, mulberry32(1)), /first layer/);
+});

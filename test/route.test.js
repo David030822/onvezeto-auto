@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateCity } from '../src/world/city.js';
 import { buildLaneGraph } from '../src/world/lanes.js';
-import { planRoute, routePoint, nextTurn, RoutePlanner } from '../src/sim/route.js';
+import { planRoute, routePoint, nextTurn, limitAt, RoutePlanner } from '../src/sim/route.js';
 
 /**
  * Independent check: label-correcting search (a BFS queue that re-visits a lane whenever its
@@ -63,6 +63,13 @@ for (const seed of [1, 2, 3, 4, 5]) {
         nextTurn(r, j.s - 1, t);
         assert.equal(t.turn, graph.lanes[j.lane].turn);
         assert.ok(Math.abs(t.distance - 1) < 1e-9);
+        // Inside the connector it is still this junction, at distance 0, until the end.
+        nextTurn(r, (j.s + j.end) / 2, t);
+        assert.equal(t.turn, graph.lanes[j.lane].turn);
+        assert.equal(t.distance, 0);
+        assert.equal(t.at, j.s);
+        // The sat-nav's limit inside the junction is the connector's own.
+        assert.equal(limitAt(graph, r, (j.s + j.end) / 2), graph.lanes[j.lane].speed);
         junctions++;
       }
       nextTurn(r, r.startS, t);
