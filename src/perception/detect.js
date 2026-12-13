@@ -3,7 +3,7 @@
 // image. Ported from the drone (reference/felderito-dron/src/detector.js, detect); the suppression
 // and the depth localisation are unchanged. Changes: the frame, its windows and the background
 // class are parameters, and the geometry comes from sensors/frame.js so this runs in a worker.
-import { PATCH_INPUTS, extractPatch } from './windows.js';
+import { PATCH_INPUTS, extractPatch, extractRgbdPatch } from './windows.js';
 import { backProject } from '../sensors/frame.js';
 
 const patchBuf = new Float32Array(PATCH_INPUTS);
@@ -14,20 +14,25 @@ const ds = [];
  * @param {{forward(x: Float32Array, offset: number): ArrayLike<number>}} net  softmax classifier
  * @param {object} frame  a camera frame (sensors/frame.js)
  * @param {{x: number, y: number, win: number, stride: number}[]} windows  from makeWindows()
- * @param {{threshold?: number, background?: number, maxRange?: number}} [options]
- *   threshold: least probability of the winning class; background: index of the class that
+ * @param {{threshold?: number | ArrayLike<number>, background?: number, maxRange?: number}} [options]
+ *   threshold: least probability of the winning class, one for all or one per class; background: index of the class that
  *   means "nothing here"; maxRange: detections farther than this (metres) are dropped.
+ *   The patch is RGB-D when the network takes four channels (net.inputShape), colour only
+ *   otherwise, as in the drone.
  * @returns {{x, y, win, stride, cls, score, dist, wx, wy, wz}[]}  strongest first
  */
 export function detect(net, frame, windows, { threshold = 0.9, background = 0, maxRange = 75 } = {}) {
   const { rgba, width: W, height: H, depth } = frame;
   const hits = [];
+  const rgbd = net.inputShape && net.inputShape[2] === 4;
+  const perClass = typeof threshold !== 'number';
   for (const win of windows) {
-    extractPatch(rgba, W, H, win, patchBuf, 0);
+    if (rgbd) extractRgbdPatch(rgba, depth, W, H, win, patchBuf, 0);
+    else extractPatch(rgba, W, H, win, patchBuf, 0);
     const p = net.forward(patchBuf, 0);
     let best = 0;
     for (let c = 1; c < p.length; c++) if (p[c] > p[best]) best = c;
-    if (best !== background && p[best] >= threshold) hits.push({ x: win.x, y: win.y, win: win.win, stride: win.stride, cls: best, score: p[best] });
+    if (best !== background && p[best] >= (perClass ? threshold[best] : threshold)) hits.push({ x: win.x, y: win.y, win: win.win, stride: win.stride, cls: best, score: p[best] });
   }
   const kept = suppress(hits);
   for (const h of kept) locate(h, frame, depth, W);

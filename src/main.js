@@ -36,6 +36,13 @@ import { collectDataset, newDataset, packDataset, trainPerception, DATASET, TRAI
 import { PerceptionRunner } from './perception/runner.js';
 import { perceptionNet } from './perception/net.js';
 import perceptionWorkerCode from 'worker:./perception/worker.js';
+import { Tracker } from './perception/tracker.js';
+import { EgoGrid, GRID, CH } from './perception/grid.js';
+import { AiView } from './ui/ai-view.js';
+import { PerceptionScore } from './truth/score.js';
+import { sceneObjects } from './truth/objects.js';
+import { visibleObjects } from './truth/visible.js';
+import { Hud } from './ui/hud.js';
 import { mulberry32 } from './noise.js';
 import { CLASSES } from './perception/classes.js';
 
@@ -48,9 +55,12 @@ const LIGHTS = /lights/.test(hash);                     // signal states on the 
 const CARS = Number((hash.match(/cars(\d+)/) || [])[1] ?? 30);   // other cars (M3.2), #cars0 for none
 const PEOPLE = Number((hash.match(/people(\d+)/) || [])[1] ?? 50);  // pedestrians (M3.4), #people0 for none
 const SENSORS = !/nosensors/.test(hash);                // the car's cameras (M4.1); #nosensors turns them off
-const TRAIN = /train/.test(hash);                       // collect, train the perception network, then drive (M4.4)
+const SCORE = /perception/.test(hash);                  // the M4 exit run: train, then score perception while driving (#77)
+const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-dump.mjs, tools/perception-lab.mjs)
+const TRAIN = /train/.test(hash) || (SCORE && !DUMP);                       // collect, train the perception network, then drive (M4.4)
 const DATASET_RUN = /dataset/.test(hash);               // collect the perception dataset and report it (M4.3)
-const SYNC_READ = /syncread/.test(hash);                // read the cameras back synchronously, to compare
+const SYNC_READ = /syncread/.test(hash);
+const AI_PANEL = /(^#|[#-])ai($|-)/.test(hash);           // open the "what the AI sees" panel at start (M4.7; also the I key)
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
@@ -119,9 +129,9 @@ let last = performance.now(), frames = 0, fpsT = last, mapT = 0, mainCalls = 0, 
 const VIEWS = ['chase', 'cockpit', 'free'];
 const VIEW_NAMES = { chase: 'követő', cockpit: 'vezetőülés', free: 'szabad' };
 const HINTS = {
-  expert: 'Az autó magát vezeti · M: kézi vezetés · C: nézet · L: sávok · másik város: #w123',
-  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · M: önvezetés · C: nézet · L: sávok · másik város: #w123',
-  free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · L: sávok',
+  expert: 'Az autó magát vezeti · M: kézi vezetés · C: nézet · I: MI nézet · L: sávok · másik város: #w123',
+  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · M: önvezetés · C: nézet · I: MI nézet · L: sávok · másik város: #w123',
+  free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · I: MI nézet · L: sávok',
 };
 function setView(mode) {
   state.viewMode = mode;
@@ -150,6 +160,7 @@ state.eye = camera.position;                                // where the active 
 freecam.onKey = (k) => {
   if (k === 'l' && world && world.laneOverlay) world.laneOverlay.visible = !world.laneOverlay.visible;
   if (k === 'c' && state.phase === 'run') setView(VIEWS[(VIEWS.indexOf(state.viewMode) + 1) % VIEWS.length]);
+  if (k === 'i' && state.phase === 'run') setAiPanel(!state.aiPanel.open);
   if (k === 'm' && state.phase === 'run') setDriver(state.driver === 'expert' ? 'manual' : 'expert');
 };
 
@@ -223,6 +234,24 @@ function loop(now) {
   if (rig) {
     const arrived = rig.update(now / 1000, vehicle);       // after the main view, so it is never late
     if (arrived && runner) runner.submit(arrived, rig.cams[arrived], rig.frames[arrived]);
+    // The top-down grid (M4.6) is rebuilt from each new wide image, around the car as it is now.
+    if (arrived === 'wide') {
+      grid.clear();
+      grid.paintFrame(rig.cams.wide, vehicle);
+      if (runner) grid.paintTracks(tracker.confirmed(now / 1000, confirmedNow), vehicle);
+      gridFrames++;
+    }
+    if (arrived && state.aiPanel.open) {
+      aiView.drawCamera(arrived);
+      if (arrived === 'wide') aiView.drawGrid(grid.data);
+      state.aiPanel.updates = aiView.updates;
+      state.aiPanel.ms = +aiView.ms.toFixed(2);
+    }
+  }
+  // Boxes over the main view (M4.7) for the tracked objects, where they are predicted to be now.
+  if (runner && runner.ready) {
+    hud.draw(tracker.confirmed(now / 1000, confirmedNow));
+    state.hud.boxes = hud.boxes;
   }
   if (now - mapT > CONFIG.minimapInterval) {
     mapT = now;
@@ -287,7 +316,9 @@ async function start() {
   placeSensors();
   if (DATASET_RUN) { await runDataset(); return; }
   if (TRAIN && rig) await runTraining();
+  if (SCORE && rig) { await runPerceptionScore(); return; }
   setView('chase');
+  if (AI_PANEL) setAiPanel(true);
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
   $('loading').hidden = true;
@@ -346,6 +377,27 @@ function placeTraffic() {
 // worker in two rounds, then drive with detection running in one worker per camera. Until the
 // weights are bundled (M5), perception runs only after #train.
 let runner = null;
+// Tracker (M4.5) and grid (M4.6): detections from both cameras become tracks with velocities, and
+// the grid is what the driving network will see in M5.
+const tracker = new Tracker(), grid = new EgoGrid(), confirmedNow = [];
+let gridFrames = 0;
+let aiView = null;
+const hud = new Hud($('hud'), camera);
+state.hud = { boxes: 0 };
+state.aiPanel = { open: false, updates: 0 };
+function setAiPanel(open) {
+  if (!aiView) return;
+  state.aiPanel.open = open;
+  $('ai-panel').hidden = !open;
+  // Show the latest images at once instead of an empty panel until the next capture arrives.
+  if (open && rig) {
+    for (const name of rig.names) if (rig.frames[name].frame > 0) aiView.drawCamera(name);
+    if (rig.frames.wide && rig.frames.wide.frame > 0) aiView.drawGrid(grid.data);
+  }
+  $('ai-note').textContent = runner && runner.ready ? 'Keretek: a felismerő háló találatai. Felülnézet: út (szürke), festés (fehér), magasság (narancs), követett tárgyak (piros), az autó (kék).'
+    : 'A felismerő háló még nincs betanítva: írd a cím végére, hogy #train. A képek és a felülnézet így is élnek.';
+}
+state.grid = () => ({ size: GRID.size, channels: GRID.channels, frames: gridFrames, ms: +grid.ms.toFixed(2), data: Array.from(grid.data) });
 async function runTraining() {
   state.phase = 'collect';
   const views = QUICK ? DATASET.quickViews : DATASET.views;
@@ -373,6 +425,10 @@ async function runTraining() {
   const { weights, report } = await trainPerception(ctx, runner, { seed, views, epochs, net });
   if (ticking) { ticking = false; tickMs += performance.now() - tickStart; }
   report.mainFpsWhileTraining = +((ticks * 1000) / Math.max(1, tickMs)).toFixed(1);
+  runner.onDetections = (name, hits, lane) => {
+    tracker.update(hits, lane.pose.t);
+    if (state.aiPanel.open) aiView.drawHits(name, hits);
+  };
   await runner.load(weights);
   state.perception = { report: summarise(report), live: {} };
   state.phase = 'world';
@@ -400,14 +456,83 @@ function datasetContext() {
   };
 }
 
+// #perception (M4 exit run, #77): after training, the expert drives through the traffic in fast
+// forward. Every 0.1 simulated s both cameras are captured and their detections scored against
+// what the simulator says is visible: per-class recall and precision by distance, the same for
+// the tracker, and whether each signal head facing the car is read in the right state.
+// #perception-quick drives 15 s instead of 120.
+async function runPerceptionScore() {
+  state.phase = 'score';
+  const seconds = QUICK ? 15 : 120, dt = 0.1;
+  const score = new PerceptionScore(CLASSES);
+  const trk = new Tracker(), tracks = [];
+  const ctx = datasetContext();
+  const t0 = performance.now();
+  const pose = { t: 0, x: 0, z: 0, heading: 0 };
+  let detectMs = 0;
+  for (let k = 0; k * dt < seconds; k++) {
+    stepCar(dt);
+    signals.update(simClock);
+    pose.t = simClock; pose.x = vehicle.x; pose.z = vehicle.z; pose.heading = vehicle.heading;
+    rig.captureAt('wide', vehicle.x, vehicle.z, vehicle.heading);
+    rig.captureAt('narrow', vehicle.x, vehicle.z, vehicle.heading);
+    const td = performance.now();
+    const [hw, hn] = runner ? await Promise.all([runner.detectNow('wide', rig.cams.wide, pose), runner.detectNow('narrow', rig.cams.narrow, pose)]) : [[], []];
+    detectMs += performance.now() - td;
+    const truth = ctx.truth();
+    const seen = new Map();                               // object → truth record, both cameras
+    for (const [name, hits] of [['wide', hw || []], ['narrow', hn || []]]) {
+      const cam = rig.cams[name], eye = cam.camera.position;
+      const objs = sceneObjects({ ...truth, t: simClock }, eye);
+      const vis = visibleObjects(cam, objs, { minZ: 1.5, maxZ: 60 }).filter((v) => v.cls !== 0)     // IGNORE heads stay: lights seen there are not false
+        .map((v) => ({ cls: v.cls, x: v.obj.x, z: v.obj.z, d: Math.hypot(v.obj.x - eye.x, v.obj.z - eye.z), src: v.obj.src }));
+      score.addFrame(vis, hits, eye);
+      if (DUMP) (state.dump ||= []).push({ kind: 'frame', tick: k, camera: name, width: cam.width, height: cam.height, tanHalf: cam.tanHalf,
+        matrix: Array.from(cam.matrix), eye: [eye.x, eye.y, eye.z], truth: vis.map((v) => [v.cls, v.x, v.z, v.d, objectId(v.src)]),
+        rgba: cam.rgba.slice(), depth: cam.depth.slice() });
+      for (const v of vis) if (!seen.has(v.src)) seen.set(v.src, v);
+      trk.update(hits, simClock);
+    }
+    const eye = rig.cams.wide.camera.position, all = [...seen.values()];
+    score.addTracks(all, trk.confirmed(simClock, tracks), eye);
+    const preds = (hw || []).concat(hn || []).map((h) => ({ cls: h.cls, x: h.wx, z: h.wz }));
+    score.addLightTick(all.filter((v) => v.cls >= 3), preds, all.filter((v) => v.cls < 0));
+    // The light state the car would act on is the tracked one (held between frames), so the
+    // same check is made on confirmed light tracks.
+    score.addLightTick(all.filter((v) => v.cls >= 3), tracks.map((t) => ({ cls: t.cls, x: t.px, z: t.pz })), all.filter((v) => v.cls < 0), { tracks: true });
+    if (k % 10 === 0) {
+      progress('Felismerés mérése', `${Math.round(k * dt)} / ${seconds} szimulált mp`, (k * dt) / seconds);
+      await nextFrame();
+    }
+  }
+  state.perceptionScore = { seconds, wallSeconds: +((performance.now() - t0) / 1000).toFixed(1), detectMsPerTick: +(detectMs / (seconds / dt)).toFixed(1), ...score.report() };
+  progress('Kész', 'Felismerés mérve', 1);
+  state.phase = 'done';
+}
+
+// Stable ids for truth objects across frames in a dump (the tracker is scored per object).
+const objectIds = new Map();
+function objectId(o) { if (!objectIds.has(o)) objectIds.set(o, objectIds.size); return objectIds.get(o); }
+// For the offline lab: item i of the dump as JSON metadata plus base64 buffers.
+state.dumpItem = (i) => {
+  const it = state.dump[i];
+  if (!it) return null;
+  const b64 = (a) => { const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); let s = ''; for (let k = 0; k < u.length; k += 0x8000) s += String.fromCharCode.apply(null, u.subarray(k, k + 0x8000)); return btoa(s); };
+  const { rgba, depth, ...meta } = it;
+  return { meta, rgba: b64(rgba), depth: depth ? b64(depth) : null };
+};
+
 // #dataset (M4.3): collects the self-labelled perception dataset with the car's own cameras and
 // reports its size per class, its hash and how long it took. #dataset-quick takes fewer views.
 async function runDataset() {
   state.phase = 'collect';
   const views = QUICK ? DATASET.quickViews : DATASET.views;
   const rand = mulberry32(seed * 7919 + 13);
+  const dump = DUMP ? (state.dump = []) : null;
   const ctx = {
     ...datasetContext(),
+    onView: dump ? (pose, cam, visible) => dump.push({ kind: 'view', camera: pose.camera, aim: pose.aim, width: cam.width, height: cam.height,
+      visible: visible.map((v) => [v.cls, v.px, v.py, v.size]), rgba: cam.rgba.slice(), depth: cam.depth.slice() }) : null,
     onProgress: (i, total, n) => progress('Tanítóadatok gyűjtése', `${i} / ${total} nézet · ${n} minta`, i / total),
   };
   const data = newDataset();
@@ -436,6 +561,8 @@ function placeSensors() {
     sensorFrames[name] = 0;
   }
   state.sensorProbe = sensorProbe;
+  state.gridProbe = gridProbe;
+  aiView = new AiView({ wide: $('ai-wide'), depth: $('ai-depth'), narrow: $('ai-narrow'), grid: $('ai-grid') }, rig.cams);
   state.rigCapture = () => rig.lastCapture;
   state.sensorImage = sensorImage;
   state.sensorNearest = (name = 'wide') => rig.cams[name].depth.reduce((m, d) => Math.min(m, d), Infinity);
@@ -461,6 +588,7 @@ function sensorStats(ms) {
   state.sensors.frameMs = +rig.frameMs.toFixed(1);
   if (runner && runner.ready) {
     const p = state.perception.live;
+    p.tracks = tracker.confirmed(null, confirmedNow).length;
     for (const name of runner.cameras) {
       const l = runner.lanes[name], q = p[name] || (p[name] = {});
       q.hz = +(((l.done - (q.done || 0)) * 1000) / ms).toFixed(1);
@@ -515,6 +643,19 @@ function probeDepth(name, ms) {
   errs.sort((a, b) => a - b);
   return { name, ms: +ms.toFixed(2), rays: errs.length, within: errs.filter((e) => e < 0.5).length,
     median: +(errs[errs.length >> 1] || 0).toFixed(3), worst: +(errs[errs.length - 1] || 0).toFixed(3), sky, skyOk };
+}
+// For the browser test (M4.6): the wide camera on a straight lane, 5 m past its start, at the lane
+// centre; returns how much paint and height each grid column got 4–20 m ahead. The lane's left
+// edge line is 1.75 m to the left: column 14.
+async function gridProbe() {
+  if (!(await rig.settle('wide'))) return null;
+  const lane = world.lanes.lanes.find((l) => l.kind === 'road' && l.length > 45 && Math.abs(Math.sin(l.heading1 - l.heading0)) < 1e-6 && l.stopS > 40);
+  const p = pointAt(lane, 5);
+  rig.captureAt('wide', p.x, p.z, p.heading);
+  const g = new EgoGrid();
+  g.paintFrame(rig.cams.wide, p);
+  const cols = (ch) => Array.from({ length: GRID.size }, (_, c) => { let s = 0; for (let r = 8; r <= 24; r++) s += g.at(r, c, ch); return +s.toFixed(2); });
+  return { lane: lane.id, ms: +g.ms.toFixed(2), paint: cols(CH.paint), height: cols(CH.height), ground: cols(CH.ground) };
 }
 // A miss through the pixel centre is not sky when the pixel sits on a silhouette: a building wall
 // seen nearly edge-on fills the pixel in the image while the centre ray grazes past it (seen at

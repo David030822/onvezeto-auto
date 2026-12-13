@@ -23,7 +23,7 @@ function colourSet(n, seed) {
   for (let k = 0; k < n; k++) {
     const c = k % CLASSES.length;
     y[k] = c;
-    for (let i = 0; i < PATCH_INPUTS; i++) X[k * PATCH_INPUTS + i] = base[c][i % 3] - 0.5 + (rand() - 0.5) * 0.3;
+    for (let i = 0; i < PATCH_INPUTS; i++) X[k * PATCH_INPUTS + i] = (i % 4 < 3 ? base[c][i % 4] - 0.5 : 0) + (rand() - 0.5) * 0.3;
   }
   return { X, y };
 }

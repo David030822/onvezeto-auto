@@ -3,3 +3,4 @@ dist/
 shot-*.png
 *.log
 .DS_Store
+lab-data/

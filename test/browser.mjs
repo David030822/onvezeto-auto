@@ -47,7 +47,7 @@ function fail(msg) { failures.push(msg); console.log(`FAIL ${msg}`); }
 // Opens url, waits for the run phase, and returns the page with the errors it logged. Requests
 // that leave the machine (web fonts) are blocked: the page must not depend on them, and the test
 // must not depend on the network.
-async function open(url, label) {
+async function open(url, label, timeout = TIMEOUT) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 760 }, deviceScaleFactor: 1 });
   const errors = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text().slice(0, 300)); });
@@ -56,9 +56,9 @@ async function open(url, label) {
   const t0 = Date.now();
   await page.goto(url);
   try {
-    await page.waitForFunction(() => window.__app && ['run', 'done', 'error'].includes(window.__app.phase), null, { timeout: TIMEOUT });
+    await page.waitForFunction(() => window.__app && ['run', 'done', 'error'].includes(window.__app.phase), null, { timeout, polling: 1000 });
   } catch {
-    fail(`${label}: no run phase after ${TIMEOUT / 1000} s`);
+    fail(`${label}: no run phase after ${timeout / 1000} s`);
   }
   const app = await page.evaluate(() => JSON.parse(JSON.stringify(window.__app || null)));
   console.log(`${label}: phase ${app && app.phase} after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
@@ -128,6 +128,8 @@ async function carViewChecks(page) {
   await page.keyboard.press('c');
   r = await read();
   if (r.view !== 'chase') fail(`car views: C from free gave ${r.view}, expected chase`);
+  // The AI panel starts closed and off screen (it once covered the view, empty, until I was pressed).
+  if (!(await page.evaluate(() => getComputedStyle(document.getElementById('ai-panel')).display === 'none'))) fail('ai panel: displayed before I was pressed');
 
   // Since M3.6 the expert waits for lights and traffic, and a slow software renderer runs few
   // simulation steps per second, so give it up to a minute more to get going.
@@ -251,6 +253,16 @@ async function sensorChecks(page) {
   const shotN = await page.evaluate(() => window.__app.sensorImage('narrow'));
   await writeFile('shot-sensor-narrow.png', Buffer.from(shotN.split(',')[1], 'base64'));
   console.log(`sensors: nearest depth in the wide image ${near.toFixed(2)} m; screenshots shot-sensor-wide.png, shot-sensor-narrow.png`);
+  // Top-down grid (M4.6, #75): on a straight lane the left edge line lands in column 14 (1.75 m
+  // left of the centre line), within one cell, and the grid is rebuilt as wide images arrive.
+  const g = await page.evaluate(() => window.__app.gridProbe());
+  if (!g) { fail('grid: the wide camera never finished its read-back'); return; }
+  const best = g.paint.indexOf(Math.max(...g.paint));
+  if (!(Math.abs(best - 14) <= 1 && g.paint[best] >= 4)) fail(`grid: paint per column ${g.paint.join(' ')}`);
+  if (!(g.ground[14] >= 10 && g.ground[16] >= 10)) fail(`grid: ground per column ${g.ground.join(' ')}`);
+  const live = await page.evaluate(() => { const x = window.__app.grid(); return { frames: x.frames, ms: x.ms }; });
+  if (!(live.frames > 0)) fail('grid: not rebuilt while driving');
+  console.log(`grid: lane line in column ${best} (expected 14), seen in ${g.paint[best]} of 17 rows (dashed); ${g.ms} ms per frame; ${live.frames} grids built while driving`);
 }
 
 try {
@@ -352,9 +364,43 @@ try {
       const live = await trPage.waitForFunction(() => { const l = window.__app.perception.live; return l.wide && l.narrow && l.wide.done > 2 && l.narrow.done > 2 && l; }, null, { timeout: 60000 })
         .then((h) => h.jsonValue(), () => null);
       if (!live) fail(`train-quick: no detections from the workers (${JSON.stringify(await trPage.evaluate(() => window.__app.perception.live))})`);
-      else console.log(`train-quick: ${rep.views} views, ${rep.epochs} epochs in ${rep.seconds} s; validation accuracy ${r1.accuracy}% then ${r2.accuracy}% on ${r2.samples} samples; page at ${rep.mainFpsWhileTraining} frames/s while training; detection ${live.wide.ms} ms (wide) and ${live.narrow.ms} ms (narrow) per frame, ${live.wide.dropped + live.narrow.dropped} frames dropped`);
+      else {
+        // "What the AI sees" (M4.7, #76): I opens the panel, which follows the cameras; boxes
+        // are drawn over the main view for the tracked objects.
+        await trPage.keyboard.press('i');
+        const a0 = await trPage.evaluate(() => ({ ...window.__app.aiPanel, frames: window.__app.sensors.wide.frame + window.__app.sensors.narrow.frame, now: performance.now() }));
+        // At least 6 s and two new camera images: on the CI runner a read-back can take seconds.
+        await trPage.waitForTimeout(6000);
+        await trPage.waitForFunction((n) => window.__app.sensors.wide.frame + window.__app.sensors.narrow.frame >= n + 2, a0.frames, { timeout: 60000 }).catch(() => {});
+        const a1 = await trPage.evaluate(() => ({ ...window.__app.aiPanel, frames: window.__app.sensors.wide.frame + window.__app.sensors.narrow.frame, hud: window.__app.hud, hidden: document.getElementById('ai-panel').hidden, fps: window.__app.fps, dc: window.__app.drawCalls, now: performance.now() }));
+        await trPage.screenshot({ path: 'shot-ai.png' });
+        const arrived = a1.frames - a0.frames, drawn = a1.updates - a0.updates;
+        if (!a1.open || a1.hidden) fail('ai panel: I did not open it');
+        if (!(arrived > 0 && drawn >= Math.min(0.8 * arrived, arrived - 1))) fail(`ai panel: ${drawn} redraws for ${arrived} camera frames`);
+        await trPage.keyboard.press('i');
+        if (!(await trPage.evaluate(() => document.getElementById('ai-panel').hidden))) fail('ai panel: I did not close it');
+        // Closed means not on screen: the panel's display: flex once overrode the hidden attribute,
+        // and an empty, never-drawn panel stood over the view (David saw black camera images).
+        if (!(await trPage.evaluate(() => getComputedStyle(document.getElementById('ai-panel')).display === 'none'))) fail('ai panel: closed but still displayed');
+        console.log(`ai panel: ${drawn} redraws for ${arrived} camera frames in ${((a1.now - a0.now) / 1000).toFixed(1)} s, ${a1.ms} ms per redraw; ${a1.hud.boxes} boxes over the view; ${a1.fps} fps and ${a1.dc} draw calls with the panel open (SwiftShader); screenshot shot-ai.png`);
+      }
+      if (live) console.log(`train-quick: ${rep.views} views, ${rep.epochs} epochs in ${rep.seconds} s; validation accuracy ${r1.accuracy}% then ${r2.accuracy}% on ${r2.samples} samples; page at ${rep.mainFpsWhileTraining} frames/s while training; detection ${live.wide.ms} ms (wide) and ${live.narrow.ms} ms (narrow) per frame, ${live.wide.dropped + live.narrow.dropped} frames dropped`);
     }
     await trPage.close();
+
+    // #perception-quick (M4 exit run, #77): quick training, then 15 simulated s of driving with
+    // every detection scored against the simulator. The quick network is weak; this checks that
+    // the scoring runs end to end and reports sane numbers, not that the targets are met.
+    const { page: scPage, app: scApp } = await open(`${base}#perception-quick`, 'perception-quick', 600000);
+    const sc = scApp && scApp.perceptionScore;
+    if (!sc || !sc.exit) fail(`perception-quick: no score (${scApp && scApp.phase})`);
+    else {
+      const vals = Object.values(sc.exit).filter((v) => v !== null);
+      if (!vals.every((v) => v >= 0 && v <= 100 || Number.isInteger(v))) fail(`perception-quick: odd numbers ${JSON.stringify(sc.exit)}`);
+      if (!(sc.exit.lightTicks30 >= 0 && sc.detections.length > 0)) fail(`perception-quick: empty report ${JSON.stringify(sc.exit)}`);
+      console.log(`perception-quick (weak quick network): ${JSON.stringify(sc.exit)}`);
+    }
+    await scPage.close();
 
     // #fps-quick: the frame-rate page runs to the end and reports its numbers.
     const { page: fpsPage, app: fpsApp } = await open(`${base}#fps-quick`, 'fps-quick');
@@ -382,6 +428,13 @@ try {
       console.log('screenshot shot-bench.png');
     } else fail(`bench: ended in phase ${app && app.phase}`);
     await page.close();
+  } else if (mode === 'perception') {
+    // The full M4 exit run (#77): full training, then 120 simulated s scored. Takes a while in
+    // SwiftShader (collection, twelve epochs, then the drive).
+    const { page, app } = await open(`${base}#perception`, 'perception', 3600000);
+    if (app && app.phase === 'done' && app.perceptionScore) console.log(JSON.stringify(app.perceptionScore, null, 1));
+    else fail(`perception: ended in phase ${app && app.phase}`);
+    await page.close();
   } else if (mode === 'fps') {
     const { page, app } = await open(`${base}#fps`, 'fps');
     if (app && app.phase === 'done') {
@@ -390,7 +443,7 @@ try {
     } else fail(`fps: ended in phase ${app && app.phase}`);
     await page.close();
   } else {
-    fail(`unknown mode "${mode}" (use run, bench or fps)`);
+    fail(`unknown mode "${mode}" (use run, bench, fps or perception)`);
   }
 } finally {
   await browser.close();

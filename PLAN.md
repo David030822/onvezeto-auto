@@ -48,9 +48,10 @@ stage can be shown on screen and measured. A pixels-to-steering network is a lat
 2. **Perception network** (CNN, ours). Classifies image windows as background, car, pedestrian,
    light red, light yellow or light green. Depth gives each detection a position; a simple
    tracker turns repeated detections into moving objects with a velocity.
-3. **Top-down grid.** The depth points are projected onto an ego-centred grid of about
-   32 × 32 cells of 1 m: road paint colour, height (kerbs, walls, vehicles) and the tracked
-   objects. This is the drone's map painting, centred on the car.
+3. **Top-down grid.** The depth points are projected onto an ego-centred grid of
+   32 × 32 cells of 1 m, 28 m ahead and 4 m behind: road paint, height (kerbs, walls,
+   vehicles), the tracked objects, and whether the ground was seen at all (layout in
+   `src/perception/grid.js`). This is the drone's map painting, centred on the car.
 4. **Driving network** (ours). Input: the grid plus speed, the next turn from navigation
    (left / straight / right), light state and the gap to the vehicle ahead. Output: steering
    angle and target speed.
@@ -207,6 +208,55 @@ GPU). Training and validation patches per class:
   exit criteria are per object within 30 m, measured in #77.
 - **Decided:** one worker per camera. Each camera sends a frame every 100 ms and a worker needs
   about 100 ms on the Mac (140–160 ms here); a busy worker skips the frame instead of queueing it.
+
+### Top-down grid (M4.6, #75)
+
+*Measured* on 2026-12-12: painting one wide frame (256 × 160, every pixel) into the 32 × 32 grid
+takes **0.6 ms** in Node and **3–4 ms** in the container's Chromium (a slower CPU under a
+software GPU), once per wide frame (10 Hz). In the city, on a straight lane of seeds 2026, 1 and 3,
+the left edge line lands in column 14, the expected one, in 6–8 of 17 rows (it is dashed).
+
+### Perception exit run (M4.8, #77)
+
+*Measured* on 2026-12-12 in the cloud container (SwiftShader), `#perception`, seed 2026: training
+(1,200 views, 16 epochs) takes **298 s**, then the expert drives 120 simulated s through the
+traffic while both cameras are captured every 0.1 s (1,200 ticks, 2,400 frames) and every
+detection and confirmed track is matched one-to-one with what the simulator says is visible.
+A match must be the same class within 2.8 m (car), 1.5 m (pedestrian) or 2 m (light), plus 5% of
+the distance. Detections are scored per camera frame; tracks per tick, against everything either
+camera sees.
+
+| Within 30 m | Detections (per frame) | Tracks (per tick) | Target |
+|---|---:|---:|---:|
+| Cars recalled | 74.9% | **89.3%** | 85% |
+| Pedestrians recalled | 68.9% | **93.5%** | 85% |
+| Light state right | 38.4% | 61.6% | 95% |
+
+- **Cars and pedestrians meet the target on tracks**, which is what the grid and the driving
+  network use. **Lights do not.** 0–15 m: 72.5% right; 15–30 m: 8.7% per tick and 52% from
+  tracks, nearly all misses (the head is not detected), not wrong states; 30–50 m: 90–93%.
+  Only 86 head-ticks fall within 30 m in this drive, so a few heads decide the number; in the
+  lab breakdown one red head missed from 29 m to 20 m accounts for most of the 15–30 m band.
+- Precision is low, the cost of the 0.6 threshold: tracks within 30 m are 16–25% right for cars
+  and 6–9% for pedestrians, about two false pedestrian tracks at any time within 30 m. Part of
+  it may be objects the truth leaves out (it counts an object only if its centre is visible),
+  not yet checked. M5 has to treat boxes as noisy (the safety layer reads depth, not boxes).
+- What changed in the tuning, measured offline with `tools/perception-lab.mjs` on the same 1,200
+  ticks (cars / pedestrians tracked within 30 m):
+  - the first browser run (colour only, 6 background and 8 hard negatives per view, threshold
+    0.9) gave 55% / 76% on tracks but 26% / 63% per frame;
+  - 12 background, 24 hard negatives (200 probed per view): 54% / 49% at threshold 0.9 and
+    77% / 61% at 0.6;
+  - plus depth as a fourth input channel, relative to the window (`extractRgbdPatch`): 85% / 69%;
+  - plus up to 8 cars per view and 16 epochs: 87% / 70%. The app's single mining round lands
+    higher on pedestrians (above), with more false ones; pedestrians then got a 0.85 threshold.
+- A pedestrian signal 2.5 m from the car's head, read correctly, was being scored as the car's
+  head in the wrong state; heads the car need not read are now left out of the scoring.
+- Dataset after the tuning: 25,117 patches (background 16,965, car 1,364, pedestrian 3,934,
+  red 968, yellow 832, green 1,054); validation accuracy 91.6%. Detection takes 187 ms per tick
+  for both cameras here. Collection 45 s and mining 101 s of the 298 s are software rendering and
+  forward passes on the main thread; the Mac should be well inside the 1–3 minute budget, to be
+  confirmed there.
 
 ### What that buys
 
