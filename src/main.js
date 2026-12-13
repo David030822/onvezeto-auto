@@ -128,10 +128,13 @@ let last = performance.now(), frames = 0, fpsT = last, mapT = 0, mainCalls = 0, 
 // Views (M2.3): C cycles chase → cockpit → free. The hint line and the panel name the active one.
 const VIEWS = ['chase', 'cockpit', 'free'];
 const VIEW_NAMES = { chase: 'követő', cockpit: 'vezetőülés', free: 'szabad' };
+// Chase view (M5.1): dragging turns the view round the car, scrolling zooms, F/L/R jump to the
+// front or the sides.
+const ORBIT_HINT = 'egérhúzás: körbejárás · F/L/R: elölről / balra / jobbra';
 const HINTS = {
-  expert: 'Az autó magát vezeti · M: kézi vezetés · C: nézet · I: MI nézet · L: sávok · másik város: #w123',
-  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · M: önvezetés · C: nézet · I: MI nézet · L: sávok · másik város: #w123',
-  free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · I: MI nézet · L: sávok',
+  expert: 'Az autó magát vezeti · M: kézi vezetés · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
+  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · M: önvezetés · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
+  free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · I: MI nézet · K: sávok',
 };
 function setView(mode) {
   state.viewMode = mode;
@@ -149,8 +152,29 @@ function setView(mode) {
   // The sensor cameras of M4 sit at the same place and must not see the car either.
   car.group.visible = mode !== 'cockpit';
   $('st-view').textContent = VIEW_NAMES[mode];
-  $('hint').textContent = mode === 'free' ? HINTS.free : HINTS[state.driver];
+  $('hint').textContent = mode === 'free' ? HINTS.free : mode === 'chase' ? `${ORBIT_HINT} · ${HINTS[state.driver]}` : HINTS[state.driver];
 }
+// Orbiting the chase view (M5.1, #90). Only the main view moves: the car's sensor cameras keep
+// their mounts on the body (sensors/rig.js), whatever the viewer does.
+const PRESET_KEYS = { f: 'front', l: 'left', r: 'right' };
+let orbitDrag = null;
+canvas.addEventListener('pointerdown', (e) => { if (state.viewMode === 'chase') orbitDrag = { x: e.clientX, y: e.clientY }; });
+canvas.addEventListener('pointermove', (e) => {
+  if (!orbitDrag || state.viewMode !== 'chase') return;
+  chase.orbit(e.clientX - orbitDrag.x, e.clientY - orbitDrag.y);
+  orbitDrag.x = e.clientX; orbitDrag.y = e.clientY;
+});
+canvas.addEventListener('pointerup', () => { orbitDrag = null; });
+canvas.addEventListener('wheel', (e) => { if (state.viewMode === 'chase') chase.zoomBy(Math.exp(e.deltaY * 0.001)); });
+state.chase = () => ({ preset: chase.preset, yaw: chase.yaw, elev: chase.elev, zoom: chase.zoom });
+state.lanesShown = () => !!(world && world.laneOverlay && world.laneOverlay.visible);
+// Where a sensor camera sat on the car at its last capture, in the car's frame (browser test:
+// orbiting the main view must leave it on its mount).
+state.sensorMount = (name = 'wide') => {
+  if (!rig) return null;
+  const f = rig.frames[name], p = rig.cams[name].camera.position, c = Math.cos(f.heading), sn = Math.sin(f.heading);
+  return { frame: f.frame, forward: (p.x - f.x) * c + (p.z - f.z) * sn, right: -(p.x - f.x) * sn + (p.z - f.z) * c, up: p.y };
+};
 const lookDir = new THREE.Vector3();
 // Tests and screenshots place the camera: window.__app.view([x, y, z], [tx, ty, tz]) switches to
 // the free camera first.
@@ -158,7 +182,11 @@ state.view = (pos, look) => { if (state.viewMode !== 'free') setView('free'); fr
 state.camera = freecam.pose;                                // read by the browser test
 state.eye = camera.position;                                // where the active camera is
 freecam.onKey = (k) => {
-  if (k === 'l' && world && world.laneOverlay) world.laneOverlay.visible = !world.laneOverlay.visible;
+  if (k === 'k' && world && world.laneOverlay) world.laneOverlay.visible = !world.laneOverlay.visible;
+  if (PRESET_KEYS[k] && state.phase === 'run') {
+    if (state.viewMode !== 'chase') setView('chase');
+    chase.setPreset(PRESET_KEYS[k]);
+  }
   if (k === 'c' && state.phase === 'run') setView(VIEWS[(VIEWS.indexOf(state.viewMode) + 1) % VIEWS.length]);
   if (k === 'i' && state.phase === 'run') setAiPanel(!state.aiPanel.open);
   if (k === 'm' && state.phase === 'run') setDriver(state.driver === 'expert' ? 'manual' : 'expert');
