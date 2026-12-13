@@ -175,6 +175,21 @@ export class SensorRig {
     return ok;
   }
 
+  /**
+   * Synchronous capture of camera `name` from an arbitrary car pose, for collecting training views
+   * (M4.3): the images go straight into the camera's buffers, and the schedule is not touched.
+   * `lateral` shifts the camera to the right of the heading (metres).
+   */
+  captureAt(name, x, z, heading, lateral = 0) {
+    const cam = this.cams[name];
+    if (cam.pending) return false;
+    this.pose(name, x - Math.sin(heading) * lateral, z + Math.cos(heading) * lateral, heading);
+    this._hide();
+    cam.capture(this._pos, this._quat);
+    this._show();
+    return true;
+  }
+
   _done(name, t0, t, sync = false) {
     const f = this.frames[name], p = f.pending;
     f.readMs = sync ? 0 : performance.now() - t0;

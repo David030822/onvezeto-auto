@@ -28,6 +28,16 @@ export const WIDE_SCALES = Object.freeze([
 ]);
 
 /**
+ * Proposed scales for the narrow light camera (192 × 120, 24° across, tilted up 5°). Signal heads
+ * stand 1.5–2.2 m above the camera, so they are always above the horizon (row 100): 16-pixel
+ * windows for heads 23–85 m away and 32-pixel ones for 12–43 m. 308 windows.
+ */
+export const NARROW_SCALES = Object.freeze([
+  Object.freeze({ win: 16, stride: 8, y1: 100 }),
+  Object.freeze({ win: 32, stride: 16, y1: 100 }),
+]);
+
+/**
  * All window positions over a width × height image.
  * @param {{win: number, stride: number, y0?: number, y1?: number}[]} scales
  *   win must be a multiple of PATCH; with y0/y1 only windows inside rows y0..y1 are made.
