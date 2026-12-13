@@ -47,7 +47,7 @@ function fail(msg) { failures.push(msg); console.log(`FAIL ${msg}`); }
 // Opens url, waits for the run phase, and returns the page with the errors it logged. Requests
 // that leave the machine (web fonts) are blocked: the page must not depend on them, and the test
 // must not depend on the network.
-async function open(url, label) {
+async function open(url, label, timeout = TIMEOUT) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 760 }, deviceScaleFactor: 1 });
   const errors = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text().slice(0, 300)); });
@@ -56,9 +56,9 @@ async function open(url, label) {
   const t0 = Date.now();
   await page.goto(url);
   try {
-    await page.waitForFunction(() => window.__app && ['run', 'done', 'error'].includes(window.__app.phase), null, { timeout: TIMEOUT });
+    await page.waitForFunction(() => window.__app && ['run', 'done', 'error'].includes(window.__app.phase), null, { timeout, polling: 1000 });
   } catch {
-    fail(`${label}: no run phase after ${TIMEOUT / 1000} s`);
+    fail(`${label}: no run phase after ${timeout / 1000} s`);
   }
   const app = await page.evaluate(() => JSON.parse(JSON.stringify(window.__app || null)));
   console.log(`${label}: phase ${app && app.phase} after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
@@ -376,6 +376,20 @@ try {
     }
     await trPage.close();
 
+    // #perception-quick (M4 exit run, #77): quick training, then 15 simulated s of driving with
+    // every detection scored against the simulator. The quick network is weak; this checks that
+    // the scoring runs end to end and reports sane numbers, not that the targets are met.
+    const { page: scPage, app: scApp } = await open(`${base}#perception-quick`, 'perception-quick', 600000);
+    const sc = scApp && scApp.perceptionScore;
+    if (!sc || !sc.exit) fail(`perception-quick: no score (${scApp && scApp.phase})`);
+    else {
+      const vals = Object.values(sc.exit).filter((v) => v !== null);
+      if (!vals.every((v) => v >= 0 && v <= 100 || Number.isInteger(v))) fail(`perception-quick: odd numbers ${JSON.stringify(sc.exit)}`);
+      if (!(sc.exit.lightTicks30 >= 0 && sc.detections.length > 0)) fail(`perception-quick: empty report ${JSON.stringify(sc.exit)}`);
+      console.log(`perception-quick (weak quick network): ${JSON.stringify(sc.exit)}`);
+    }
+    await scPage.close();
+
     // #fps-quick: the frame-rate page runs to the end and reports its numbers.
     const { page: fpsPage, app: fpsApp } = await open(`${base}#fps-quick`, 'fps-quick');
     const run = fpsApp && fpsApp.fpsRun;
@@ -402,6 +416,13 @@ try {
       console.log('screenshot shot-bench.png');
     } else fail(`bench: ended in phase ${app && app.phase}`);
     await page.close();
+  } else if (mode === 'perception') {
+    // The full M4 exit run (#77): full training, then 120 simulated s scored. Takes a while in
+    // SwiftShader (collection, twelve epochs, then the drive).
+    const { page, app } = await open(`${base}#perception`, 'perception', 3600000);
+    if (app && app.phase === 'done' && app.perceptionScore) console.log(JSON.stringify(app.perceptionScore, null, 1));
+    else fail(`perception: ended in phase ${app && app.phase}`);
+    await page.close();
   } else if (mode === 'fps') {
     const { page, app } = await open(`${base}#fps`, 'fps');
     if (app && app.phase === 'done') {
@@ -410,7 +431,7 @@ try {
     } else fail(`fps: ended in phase ${app && app.phase}`);
     await page.close();
   } else {
-    fail(`unknown mode "${mode}" (use run, bench or fps)`);
+    fail(`unknown mode "${mode}" (use run, bench, fps or perception)`);
   }
 } finally {
   await browser.close();

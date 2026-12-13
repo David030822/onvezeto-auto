@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { makeWindows, extractPatch, DRONE_SCALES, WIDE_SCALES, PATCH_INPUTS } from '../src/perception/windows.js';
+import { makeWindows, extractPatch, extractRgbdPatch, DRONE_SCALES, WIDE_SCALES, RGB_INPUTS, PATCH_INPUTS, DEPTH_SPAN } from '../src/perception/windows.js';
 import { detect, suppress } from '../src/perception/detect.js';
 import { backProject, pixelIndex } from '../src/sensors/frame.js';
 import { labelWindow } from '../src/truth/label.js';
@@ -37,7 +37,7 @@ test('windows: 256 × 160 with the drone scales is the drone list; the wide set 
 test('extractPatch gives the drone values on a fixed frame, flipped too', () => {
   const rand = mulberry32(7);
   const rgba = new Uint8Array(W * H * 4).map(() => Math.floor(rand() * 256));
-  const a = new Float32Array(PATCH_INPUTS), b = new Float32Array(PATCH_INPUTS);
+  const a = new Float32Array(RGB_INPUTS), b = new Float32Array(RGB_INPUTS);
   for (const win of drone.WINDOWS.filter((_, i) => i % 7 === 0)) {
     for (const flip of [false, true]) {
       extractPatch(rgba, W, H, win, a, 0, flip);
@@ -45,6 +45,33 @@ test('extractPatch gives the drone values on a fixed frame, flipped too', () => 
       assert.deepEqual(a, b);
     }
   }
+});
+
+test('extractRgbdPatch: the same colour as extractPatch, plus depth relative to the window', () => {
+  const rand = mulberry32(8);
+  const rgba = new Uint8Array(W * H * 4).map(() => Math.floor(rand() * 256));
+  // Far wall at 30 m, a box in front of it at 10 m in the window's left half, sky (far) on top.
+  const depth = new Float32Array(W * H).fill(30);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (y < 8) depth[y * W + x] = 1000;
+    else if (x >= 32 && x < 48 && y >= 40) depth[y * W + x] = 10;
+  }
+  const win = { x: 32, y: 32, win: 32, stride: 16 };
+  const rgb = new Float32Array(RGB_INPUTS), out = new Float32Array(PATCH_INPUTS), flipped = new Float32Array(PATCH_INPUTS);
+  extractPatch(rgba, W, H, win, rgb, 0);
+  extractRgbdPatch(rgba, depth, W, H, win, out, 0);
+  extractRgbdPatch(rgba, depth, W, H, win, flipped, 0, true);
+  for (let k = 0; k < 256; k++) {
+    for (let c = 0; c < 3; c++) assert.equal(out[k * 4 + c], rgb[k * 3 + c]);
+    const px = k % 16, py = Math.floor(k / 16);
+    // The box is the nearest fifth of the window: 0 there, the wall 20 m behind it clips at 1.
+    assert.equal(out[k * 4 + 3], px < 8 && py >= 4 ? -0.5 : 0.5, `cell ${px},${py}`);
+    assert.equal(flipped[(py * 16 + 15 - px) * 4 + 3], out[k * 4 + 3]);
+  }
+  // A step smaller than DEPTH_SPAN shows as a fraction of the range.
+  for (let y = 32; y < 64; y++) for (let x = 32; x < 64; x++) depth[y * W + x] = x < 48 ? 10 : 10 + DEPTH_SPAN / 2;
+  extractRgbdPatch(rgba, depth, W, H, win, out, 0);
+  assert.equal(out[(0 * 16 + 15) * 4 + 3], 0);
 });
 
 test('labelWindow is the drone rule, with the background class as a parameter', () => {
@@ -96,8 +123,8 @@ const redNet = {
   out: new Float32Array(3),
   forward(p) {
     let red = 0;
-    for (let i = 0; i < p.length; i += 3) red += p[i] - p[i + 1];
-    const s = Math.min(1, Math.max(0, red / (PATCH_INPUTS / 3) / 0.78));   // 1 when all red
+    for (let i = 0; i < RGB_INPUTS; i += 3) red += p[i] - p[i + 1];
+    const s = Math.min(1, Math.max(0, red / (RGB_INPUTS / 3) / 0.78));   // 1 when all red
     this.out[0] = 1 - s; this.out[1] = s * 0.98; this.out[2] = s * 0.02;
     return this.out;
   },
