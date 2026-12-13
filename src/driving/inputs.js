@@ -1,13 +1,15 @@
 // The driving network's inputs (M5.2, M5.3): the top-down grid from the car's own cameras plus a
 // few numbers. Everything here arrives from main.js or the recorder as arguments: the grid
-// (perception/grid.js), the tracker's confirmed tracks, the car's own speed and pose, and the
-// next turn from navigation (a sat-nav may know the map; CLAUDE.md rule 1). No ground truth.
+// (perception/grid.js), the tracker's confirmed tracks, the car's own speed and pose, and from
+// navigation the next turn and the posted limit (a sat-nav may know the map; CLAUDE.md rule 1).
+// No ground truth.
 import { GRID } from '../perception/grid.js';
 import { CLASS } from '../perception/classes.js';
 
 /** The numbers after the grid, in this order. Distances and speeds are scaled to about 0–1. */
 export const EXTRAS = Object.freeze([
   'speed',                                // m/s / 20
+  'speed limit',                          // posted limit where the car is, from the sat-nav's map, m/s / 20
   'turn left', 'turn straight', 'turn right',   // one-hot; all 0 when no junction is ahead
   'turn distance',                        // m / 100, at most 1
   'light red', 'light yellow', 'light green',   // one-hot state of the nearest head ahead
@@ -58,12 +60,13 @@ export function leadAhead(tracks, pose, out = { gap: Infinity, speed: 0 }) {
  * Writes one input vector into `out` at `offset`.
  * @param {Float32Array} out
  * @param {Float32Array} grid  EgoGrid.data
- * @param {{speed: number, turn: string|null, turnDistance: number, light: object|null, lead: object|null}} v
+ * @param {{speed: number, limit: number, turn: string|null, turnDistance: number, light: object|null, lead: object|null}} v
  */
 export function fillInputs(out, offset, grid, v) {
   out.set(grid, offset);
   let o = offset + GRID_SIZE;
   out[o++] = v.speed / 20;
+  out[o++] = v.limit / 20;
   const t = v.turn ? TURN[v.turn] : -1;
   out[o++] = t === 0 ? 1 : 0; out[o++] = t === 1 ? 1 : 0; out[o++] = t === 2 ? 1 : 0;
   out[o++] = v.turn ? Math.min(1, v.turnDistance / 100) : 1;

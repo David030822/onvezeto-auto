@@ -53,7 +53,8 @@ stage can be shown on screen and measured. A pixels-to-steering network is a lat
    vehicles), the tracked objects, and whether the ground was seen at all (layout in
    `src/perception/grid.js`). This is the drone's map painting, centred on the car.
 4. **Driving network** (ours). Input: the grid plus speed, the next turn from navigation
-   (left / straight / right), light state and the gap to the vehicle ahead. Output: steering
+   (left / straight / right, kept until the car is through that junction) and the posted limit,
+   light state and the gap to the vehicle ahead. Output: steering
    angle and target speed.
 5. **Safety layer.** Sweeps the path the car is about to take through the grid and the tracked
    objects, computes time to collision, and caps the speed or brakes hard. Geometry, not learned.
@@ -88,7 +89,9 @@ is involved.
 | Training labels for both networks | The safety layer |
 | Scoring and tests | |
 
-Navigation is allowed to know the street map, like a sat-nav: it only supplies the next turn.
+Navigation is allowed to know the street map, like a sat-nav: it only supplies the next turn and
+the posted speed limit where the car is (the limit decided by David on 2026-12-13, in M5.3: nothing
+the cameras give says 30 or 50, and the HUD already shows the limit from the map).
 Lane position, lights and other road users must come from the cameras.
 
 ## 4. Budgets
@@ -266,8 +269,8 @@ Measured rates applied to the planned workloads. Data collection is still a gues
 |---|---|---|---|
 | Perception network, 1.9× the drone's multiply-adds | 300 windows per frame | **97 ms per frame** in one worker | ~100 ms |
 | Perception training | 20,000 patches × 12 epochs | **88 s** on one thread, **23 s** on 4 workers | 1–2 min, under 1 min on 4 |
-| Driving network | 32 × 32 × 4 grid | **0.24 ms** per step | ~0.4 ms |
-| Driving training | 6,000 frames × 15 epochs | **32 s** on one thread (about 9 s on 4 workers, by the same scaling) | about half a minute |
+| Driving network | 32 × 32 × 4 grid (+ 12 numbers since M5.3) | **0.24 ms** per step (grid only); with the numbers, 0.38 ms in the container's Chrome, Mac not yet re-measured; in the #drive run an answer from the worker, message round trip included, takes 1.1 ms | ~0.4 ms |
+| Driving training | 6,000 frames × 15 epochs | **32 s** on one thread (about 9 s on 4 workers, by the same scaling); M5.3 in the container: 4,304 rows (3,200 samples, turns three times) × 15 epochs in 42 s in the worker, 1,540 rows/s | about half a minute |
 | RGB-D capture | 256 × 160, two passes | **1.1 ms** per frame under load, **2.0 ms** in the city | not estimated |
 | Data collection | 1,200 labelled views (perception), ~4,000 expert frames | perception: **100 s** for 1,200 views on the container's software GPU (83 ms per view), not yet measured on the Mac, where a capture is 2.0 ms instead of about 60; expert demonstrations (M5.2, #91): **77 ms per sample** in the container (wide-camera capture 70 ms, grid 4 ms), so about 5 min for 4,000; the simulation alone records 770 samples/s in Node; Mac not yet measured (about 6 ms per sample expected from its 2 ms capture) | 30–60 s |
 | **First load in total** | | **about 1–1.5 minutes** with 4 workers and the 30–60 s guess for collection | 1–3 minutes |
@@ -345,6 +348,12 @@ network, DAgger round, safety layer, training screen, weight cache, `npm run pre
 collisions, red-light violations, distance between safety interventions, lateral error against
 the expert. Target with the layer on: 0 collisions, 0 red lights.
 **This is the first stable version (v0.1).**
+*Progress:* M5.3 (#92), `#drive` on seed 2026 without traffic, 2026-12-13 in the container: 4,000
+demonstrations, validation (whole 20 s stretches held out) steering error 0.056 of full lock
+(constant guess 0.137) and target speed error 1.45 m/s (constant 3.56). Driving itself for 180
+simulated s: 1.65 km at 33 km/h through 16 junctions, 4 rescues (one per 411 m, all in turns: 3
+left, 1 right), 0 collisions, lateral error mean 0.28 m, 95th percentile 0.92 m; against the
+expert, steering 0.124 and target speed 1.6 m/s apart. DAgger (M5.4) is next for the turns.
 
 **M6 — Manual driving with the guardian.** Keyboard and gamepad control. The driving network runs
 in shadow mode next to the human; the safety layer brakes for obstacles and red lights and

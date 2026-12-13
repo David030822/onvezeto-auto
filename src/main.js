@@ -14,10 +14,10 @@ import { nearestLane, pointAt } from './world/lanes.js';
 import { rngFor, SALT } from './world/city.js';
 import { makeSolidMaterial } from './world/geometry.js';
 import { Minimap } from './ui/minimap.js';
-import { Vehicle, STEP, VEHICLE } from './sim/vehicle.js';
+import { Vehicle, STEP, VEHICLE, SpeedController } from './sim/vehicle.js';
 import { ChaseCamera, CockpitCamera } from './ui/carcam.js';
 import { DriveKeys } from './ui/drive-keys.js';
-import { RoutePlanner, nextTurn } from './sim/route.js';
+import { RoutePlanner, nextTurn, limitAt, routePoint } from './sim/route.js';
 import { ExpertDriver } from './sim/expert.js';
 import { buildRouteOverlay } from './ui/route-overlay.js';
 import { TrafficLights } from './sim/lights.js';
@@ -45,6 +45,10 @@ import { visibleObjects } from './truth/visible.js';
 import { Hud } from './ui/hud.js';
 import { DemoRecorder, DEMO } from './train/demos.js';
 import { INPUT_SIZE, fillInputs, lightAhead, leadAhead } from './driving/inputs.js';
+import { DrivingRunner } from './driving/runner.js';
+import drivingWorkerCode from 'worker:./driving/worker.js';
+import { splitByStretch, packDriving, DRIVING_TRAINING } from './train/driving.js';
+import { SPEED_SCALE } from './driving/net.js';
 import { mulberry32 } from './noise.js';
 import { CLASSES } from './perception/classes.js';
 
@@ -54,8 +58,11 @@ const QUICK = /quick/.test(hash);                       // small training run, f
 const LANES = /lanes/.test(hash);                       // draw the lane graph over the city (M1.2)
 const ROUTE = /route/.test(hash);                       // draw the planned route (M2.4)
 const LIGHTS = /lights/.test(hash);                     // signal states on the minimap (M3.1)
-const CARS = Number((hash.match(/cars(\d+)/) || [])[1] ?? 30);   // other cars (M3.2), #cars0 for none
-const PEOPLE = Number((hash.match(/people(\d+)/) || [])[1] ?? 50);  // pedestrians (M3.4), #people0 for none
+// #drive (M5.3): record the expert, train the driving network, let it drive. Without traffic by
+// default (the #92 lap); #drive-cars30-people50 puts it in the full city.
+const DRIVE_RUN = /drive/.test(hash);
+const CARS = Number((hash.match(/cars(\d+)/) || [])[1] ?? (DRIVE_RUN ? 0 : 30));   // other cars (M3.2), #cars0 for none
+const PEOPLE = Number((hash.match(/people(\d+)/) || [])[1] ?? (DRIVE_RUN ? 0 : 50));  // pedestrians (M3.4), #people0 for none
 const SENSORS = !/nosensors/.test(hash);                // the car's cameras (M4.1); #nosensors turns them off
 const SCORE = /perception/.test(hash);                  // the M4 exit run: train, then score perception while driving (#77)
 const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-dump.mjs, tools/perception-lab.mjs)
@@ -136,6 +143,7 @@ const VIEW_NAMES = { chase: 'követő', cockpit: 'vezetőülés', free: 'szabad'
 const ORBIT_HINT = 'egérhúzás: körbejárás · F/L/R: elölről / balra / jobbra';
 const HINTS = {
   expert: 'Az autó magát vezeti · M: kézi vezetés · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
+  net: 'A neurális háló vezet · M: szakértő · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
   manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · M: önvezetés · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
   free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · I: MI nézet · K: sávok',
 };
@@ -192,7 +200,8 @@ freecam.onKey = (k) => {
   }
   if (k === 'c' && state.phase === 'run') setView(VIEWS[(VIEWS.indexOf(state.viewMode) + 1) % VIEWS.length]);
   if (k === 'i' && state.phase === 'run') setAiPanel(!state.aiPanel.open);
-  if (k === 'm' && state.phase === 'run') setDriver(state.driver === 'expert' ? 'manual' : 'expert');
+  // M: expert → by hand → the network (once trained, M5.3) → expert.
+  if (k === 'm' && state.phase === 'run') setDriver(state.driver === 'expert' ? 'manual' : state.driver === 'manual' && driving && driving.ready ? 'net' : 'expert');
 };
 
 // The car's motion runs in fixed 1/60 s steps whatever the frame rate (vehicle.js); the frame
@@ -210,13 +219,22 @@ function stepCar(dt) {
       // In traffic the expert steers and the traffic model sets its speed (M3.6).
       traffic.step(simClock);
     } else {
-      const ctl = state.driver === 'expert' ? expert.update(vehicle)
-        : state.viewMode === 'free' ? IDLE : driveKeys.update(vehicle.speed, VEHICLE);
+      let ctl;
+      if (state.driver === 'expert') {
+        ctl = expert.update(vehicle);
+        // Demonstrations in an empty city (M5.3): the recorder's push, as traffic.js adds it.
+        if (egoPush.egoSteerOffset) {
+          pushedCtl.steer = Math.max(-1, Math.min(1, ctl.steer + egoPush.egoSteerOffset));
+          pushedCtl.throttle = ctl.throttle; pushedCtl.brake = ctl.brake;
+          ctl = pushedCtl;
+        }
+      } else if (state.driver === 'net') ctl = netControls();
+      else ctl = state.viewMode === 'free' ? IDLE : driveKeys.update(vehicle.speed, VEHICLE);
       vehicle.step(ctl);
       if (traffic) traffic.step(simClock);
     }
     if (walls) walls.resolve(vehicle, simClock);           // nothing is driven through (#66)
-    if (state.driver === 'expert' && expert.route !== route) setRoute(expert.route);   // the next trip was joined on
+    if (state.driver !== 'manual' && expert.route !== route) setRoute(expert.route);   // the next trip was joined on
     spin += (vehicle.distance - before) / CAR.wheelRadius;
     if (people) people.step(simClock, carRecords);
     if (referee) referee.check(simClock);
@@ -228,7 +246,7 @@ function stepCar(dt) {
   car.setWheels(vehicle.steer, spin);
   const s = state.car;
   s.x = vehicle.x; s.z = vehicle.z; s.heading = vehicle.heading; s.speed = vehicle.speed; s.steer = vehicle.steer;
-  if (state.driver === 'expert') {
+  if (state.driver !== 'manual') {
     s.lateral = expert.lateral;
     s.maxLateral = Math.max(s.maxLateral, Math.abs(expert.lateral));
     s.trips = expert.trips;
@@ -237,20 +255,67 @@ function stepCar(dt) {
 
 // M toggles between the expert and driving by hand (M2.5). Back to the expert, it plans a new
 // trip from the lane nearest the car and pulls the car back onto it.
-const DRIVER_NAMES = { expert: 'szakértő', manual: 'kézi' };
+const DRIVER_NAMES = { expert: 'szakértő', manual: 'kézi', net: 'neurális háló' };
 function setDriver(mode) {
   state.driver = mode;
   driveKeys.gear = 'D';                                    // taking over, the car is in drive
-  if (mode === 'expert') {
-    const near = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
-    expert.start(planner.next(near.lane, near.s));
-    setRoute(expert.route);
-  }
+  if (mode === 'expert' || mode === 'net') replanExpert();
+  if (mode === 'net') { netPid.reset(); netStall = 0; }
   if (traffic) traffic.setEgoDriven(mode === 'expert');
   $('st-driver').textContent = DRIVER_NAMES[mode];
   setView(state.viewMode);                                 // refreshes the hint line
 }
 const IDLE = { steer: 0, throttle: 0, brake: 0.3 };        // the car waits while you look around
+
+// The driving network at the wheel (M5.3, #92). Its latest answer (steering, target speed) holds
+// until the next grid's answer arrives; a PID turns the target speed into throttle and brake, as
+// for the expert. The expert rides along without driving: it keeps the route, the sat-nav's next
+// turn and the lateral error up to date (all scoring and navigation, none of it reaches the
+// network but the next turn and the limit). If the car ends up more than DRIVE.rescueLateral from
+// the route, or stands still for DRIVE.stallTime while the expert would drive on (stuck against a
+// kerb or a wall), it is put back on the route where it left it, standing, facing along it: a
+// rescue, as a safety driver would take the wheel. (Letting the expert drive back proved worse: a
+// car wedged against a wall stayed wedged.)
+const DRIVE = Object.freeze({ rescueLateral: 2, stallTime: 4, interval: 0.1 });
+const egoPush = { egoSteerOffset: 0 }, pushedCtl = { steer: 0, throttle: 0, brake: 0 };
+const netCtl = { steer: 0, throttle: 0, brake: 0 }, netPid = new SpeedController();
+let driving = null, netStall = 0;
+const rescuePoint = { x: 0, z: 0, heading: 0 };
+state.driveLive = { rescues: 0, actions: 0 };
+function netControls() {
+  expert.update(vehicle);
+  netStall = Math.abs(vehicle.speed) < 0.3 && expert.targetSpeed > 2 && !traffic ? netStall + STEP : 0;
+  if (Math.abs(expert.lateral) > DRIVE.rescueLateral || netStall > DRIVE.stallTime) {
+    routePoint(expert.route, expert.s, rescuePoint);
+    vehicle.x = rescuePoint.x; vehicle.z = rescuePoint.z; vehicle.heading = rescuePoint.heading;
+    vehicle.speed = 0; vehicle.steer = 0;
+    netPid.reset();
+    netStall = 0;
+    state.driveLive.rescues++;
+    expert.update(vehicle);                                // its lateral error is 0 again
+  }
+  const a = driving.action;
+  netCtl.steer = a.steer;
+  netPid.update(a.speed, vehicle.speed, STEP, netCtl);
+  return netCtl;
+}
+function replanExpert() {
+  const near = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
+  expert.start(planner.next(near.lane, near.s));
+  setRoute(expert.route);
+}
+// One input vector from the newest grid, the car's speed, the sat-nav's next turn and limit, and the tracks.
+const driveTurn = { turn: null, distance: Infinity, at: -1 }, driveLight = { cls: 0, distance: 0 }, driveLead = { gap: 0, speed: 0 };
+const driveV = { speed: 0, limit: 0, turn: null, turnDistance: Infinity, light: null, lead: null };
+const NO_TRACKS = Object.freeze([]);
+function driveInputs(out, gridData, tracks, pose) {
+  nextTurn(expert.route, expert.s, driveTurn);
+  driveV.speed = vehicle.speed; driveV.turn = driveTurn.turn; driveV.turnDistance = driveTurn.distance;
+  driveV.limit = limitAt(world.lanes, expert.route, expert.s);
+  driveV.light = lightAhead(tracks, pose, driveLight);
+  driveV.lead = leadAhead(tracks, pose, driveLead);
+  fillInputs(out, 0, gridData, driveV);
+}
 
 function loop(now) {
   if (state.phase !== 'run') { requestAnimationFrame(loop); return; }   // paused while retraining
@@ -273,6 +338,9 @@ function loop(now) {
       grid.paintFrame(rig.cams.wide, vehicle);
       if (runner) grid.paintTracks(tracker.confirmed(now / 1000, confirmedNow), vehicle);
       gridFrames++;
+      if (state.driver === 'net' && driving) {
+        if (driving.submit((buf) => driveInputs(buf, grid.data, runner ? confirmedNow : NO_TRACKS, vehicle))) state.driveLive.actions++;
+      }
     }
     if (arrived && state.aiPanel.open) {
       aiView.drawCamera(arrived);
@@ -299,7 +367,7 @@ function loop(now) {
     state.car.limit = here.lane >= 0 ? Math.round(world.lanes.lanes[here.lane].speed * 3.6) : null;
     $('st-limit').textContent = state.car.limit ? `${state.car.limit} km/h` : '–';
     // The sat-nav line: the only thing about the route the driving network will be told (M5).
-    if (state.driver === 'expert') {
+    if (state.driver !== 'manual') {
       nextTurn(route, expert.s, turnNow);
       $('st-turn').textContent = turnNow.turn ? `${TURN_NAMES[turnNow.turn]} ${Math.round(turnNow.distance)} m` : '–';
     } else $('st-turn').textContent = '–';
@@ -348,10 +416,12 @@ async function start() {
   placeReferee();
   placeSensors();
   if (DATASET_RUN) { await runDataset(); return; }
-  if (DEMOS_RUN && rig && traffic) { if (TRAIN) await runTraining(); await runDemos(); return; }
+  if (DEMOS_RUN && rig) { if (TRAIN) await runTraining(); await runDemos(); return; }
   if (TRAIN && rig) await runTraining();
+  if (DRIVE_RUN && rig) { await runDemos(); await runDrivingTraining(); await runDrive(); }
   if (SCORE && rig) { await runPerceptionScore(); return; }
   setView('chase');
+  if (DRIVE_RUN && driving) setDriver('net');              // after the scored drive, the network keeps driving
   if (AI_PANEL) setAiPanel(true);
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
@@ -557,7 +627,7 @@ async function runDemos() {
   const observe = (ctx, out, offset, v) => fillInputs(out, offset, g.data,
     { ...v, light: lightAhead(tracks, pose, lightOut), lead: leadAhead(tracks, pose, leadOut) });
   const rec = new DemoRecorder({ seed, capacity: count, inputSize: INPUT_SIZE, observe });
-  const ctx = { traffic, car: vehicle, expert };
+  const ctx = { traffic, push: egoPush, car: vehicle, expert };
   simHook = (t) => rec.step(t, ctx);
   let captureMs = 0, detectMs = 0, gridMs = 0, crashes = 0;
   const crashesBefore = events.counts.collision;
@@ -605,8 +675,135 @@ async function runDemos() {
     groundSeen: +(meanChannel(r, CH.ground)).toFixed(3), paintSeen: +(meanChannel(r, CH.paint)).toFixed(4),
   };
   progress('Kész', `${r.count} minta`, 1);
-  state.phase = 'done';
+  if (!DRIVE_RUN) state.phase = 'done';
 }
+// Training the driving network (M5.3, #92) in a worker on the demonstrations just recorded, with
+// whole 20 s stretches held out for validation (train/driving.js).
+async function runDrivingTraining(o = {}) {
+  const was = state.phase;
+  state.phase = 'train-driving';
+  const demos = state.demoData;
+  // The quick run records only 50 s, so its stretches are shorter to leave something to validate on.
+  const { train, val } = splitByStretch(demos.times, QUICK ? { stretch: 4 } : {});
+  const turnCopies = o.turnCopies ?? DRIVING_TRAINING.turnCopies, turnAbove = o.turnAbove ?? DRIVING_TRAINING.turnAbove;
+  const tr = packDriving(demos, train, { turnAbove, turnCopies }), va = packDriving(demos, val);
+  // The best constant answers (medians of the training labels, one per sample), as a floor for the errors.
+  const median = (j, scale) => { const a = Array.from(train, (k) => demos.labels[k * 2 + j] / scale); a.sort((p, q) => p - q); return a[a.length >> 1]; };
+  const ms = median(0, 1), mv = median(1, SPEED_SCALE);
+  let cs = 0, cv = 0;
+  for (let k = 0; k < va.count; k++) { cs += Math.abs(va.Y[k * 2] - ms); cv += Math.abs(va.Y[k * 2 + 1] - mv) * SPEED_SCALE; }
+  const constant = { steerMae: +(cs / Math.max(1, va.count)).toFixed(4), speedMae: +(cv / Math.max(1, va.count)).toFixed(3) };
+  const epochs = o.epochs || (QUICK ? DRIVING_TRAINING.quickEpochs : DRIVING_TRAINING.epochs);
+  const curve = [], counts = { trainSamples: tr.distinct, trainRows: tr.count, validationSamples: va.count, turnAbove, turnCopies };
+  driving = driving || new DrivingRunner(drivingWorkerCode);
+  progress('Vezetés tanítása', `${counts.trainSamples} minta`, 0);
+  await nextFrame();
+  const t0 = performance.now();
+  const r = await driving.train({
+    X: tr.X, Y: tr.Y, Xv: va.X, Yv: va.Y, epochs, lr: o.lr || DRIVING_TRAINING.lr, batch: DRIVING_TRAINING.batch, seed: (seed * 31 + 7) >>> 0,
+    onEpoch: (e, loss, v) => {
+      curve.push({ epoch: e, loss: +loss.toFixed(5), steerMae: v ? +v.steerMae.toFixed(4) : null, speedMae: v ? +v.speedMae.toFixed(3) : null });
+      progress('Vezetés tanítása', `${e} / ${epochs}. kör, kormány hibája ${v ? v.steerMae.toFixed(3) : '–'}`, e / epochs);
+    },
+  });
+  const seconds = (performance.now() - t0) / 1000;
+  state.drivingTraining = {
+    ...counts, epochs, seconds: +seconds.toFixed(1), samplesPerSecond: Math.round((tr.count * epochs) / seconds), workerMs: Math.round(r.ms),
+    validation: { steerMae: +r.val.steerMae.toFixed(4), speedMae: +r.val.speedMae.toFixed(3), steerOver01: +r.val.steerOver01.toFixed(3) },
+    constant, curve,
+  };
+  state.drivingWeights = r.weights;
+  if (was === 'run') state.phase = 'run';
+}
+
+// The #drive score (M5.3, #92): the network drives for `seconds` of simulated time in fast-
+// forward, one answer per 0.1 s (the wide camera's rate), while the expert rides along only to
+// measure: lateral error from the route every 1/60 s step, and the difference between the
+// network's and the expert's steering and target speed at each answer. A rescue (netControls)
+// puts the car back on the route, so the lateral error stays under DRIVE.rescueLateral and the
+// number of rescues is the measure of how far the network gets on its own.
+async function runDrive(seconds = QUICK ? 15 : 180) {
+  const was = state.phase;
+  state.phase = 'drive';
+  const dt = DRIVE.interval;
+  const trace = state.driveTrace = [];
+  const g = new EgoGrid(), trk = new Tracker(), tracks = [];
+  const pose = { t: 0, x: 0, z: 0, heading: 0 };
+  // Every scored drive starts where the page starts the car, standing, on the same first trip
+  // (a fresh planner with the city's seed), so runs on one seed are comparable.
+  const near = nearestLane(world.lanes, 0, 0, 'road'), p0 = pointAt(world.lanes.lanes[near.lane], near.s);
+  vehicle.x = p0.x; vehicle.z = p0.z; vehicle.heading = p0.heading; vehicle.speed = 0; vehicle.steer = 0;
+  planner = expert.planner = new RoutePlanner(world.lanes, seed);
+  setDriver('net');
+  state.driveLive.rescues = 0;
+  const startClock = simClock, startDistance = vehicle.distance, crashesBefore = events.counts.collision;
+  let steps = 0, latSum = 0, latMax = 0, latOver = 0, answers = 0, steerErr = 0, speedErr = 0, ms = 0, traced = 0;
+  let junctions = 0;
+  const lat = [];
+  simHook = () => {
+    const e = Math.abs(expert.lateral);
+    steps++; latSum += e; if (e > latMax) latMax = e; if (e > 1) latOver++;
+    if ((steps & 7) === 0) lat.push(e);
+  };
+  const t0 = performance.now();
+  while (simClock - startClock < seconds) {
+    pose.t = simClock; pose.x = vehicle.x; pose.z = vehicle.z; pose.heading = vehicle.heading;
+    rig.captureAt('wide', vehicle.x, vehicle.z, vehicle.heading);
+    if (runner) {
+      rig.captureAt('narrow', vehicle.x, vehicle.z, vehicle.heading);
+      const [hw, hn] = await Promise.all([runner.detectNow('wide', rig.cams.wide, pose), runner.detectNow('narrow', rig.cams.narrow, pose)]);
+      trk.update((hw || []).concat(hn || []), simClock);
+      trk.confirmed(simClock, tracks);
+    }
+    g.clear();
+    g.paintFrame(rig.cams.wide, vehicle);
+    g.paintTracks(tracks, vehicle);
+    const tc = performance.now();
+    const a = await driving.actNow((buf) => driveInputs(buf, g.data, tracks, pose));
+    ms += performance.now() - tc;
+    if (a) {
+      const r3 = (v) => Math.round(v * 1000) / 1000;
+      trace.push([r3(simClock - startClock), r3(expert.lateral), r3(a.steer), r3(expert.controls.steer), r3(a.speed), r3(expert.targetSpeed), r3(vehicle.speed),
+        driveTurn.turn ? ['left', 'straight', 'right'].indexOf(driveTurn.turn) : -1, r3(driveTurn.distance), state.driveLive.rescues - traced, r3(vehicle.x), r3(vehicle.z)]);
+      traced = state.driveLive.rescues;
+    }
+    if (a) {
+      // The expert's answer from the last step (1/60 s ago; netControls updates it every step).
+      answers++;
+      steerErr += Math.abs(a.steer - expert.controls.steer);
+      speedErr += Math.abs(a.speed - expert.targetSpeed);
+    }
+    // Junctions passed with the network at the wheel: the next junction's place along the route
+    // moved on during the step, and no rescue planned a new route meanwhile.
+    nextTurn(expert.route, expert.s, driveTurn);
+    const at = driveTurn.at, rescuesBefore = state.driveLive.rescues;
+    stepCar(dt);
+    nextTurn(expert.route, expert.s, driveTurn);
+    if (at >= 0 && driveTurn.at !== at && state.driveLive.rescues === rescuesBefore) junctions++;
+    if (Math.round((simClock - startClock) / dt) % 50 === 0) {
+      progress('A háló vezet', `${Math.round(simClock - startClock)} / ${seconds} s, ${state.driveLive.rescues} mentés`, (simClock - startClock) / seconds);
+      await nextFrame();
+    }
+  }
+  simHook = null;
+  lat.sort((p, q) => p - q);
+  const km = (vehicle.distance - startDistance) / 1000;
+  state.drive = {
+    seconds, wallSeconds: +((performance.now() - t0) / 1000).toFixed(1), km: +km.toFixed(3),
+    meanSpeedKmh: +((km * 3600) / seconds).toFixed(1),
+    lateral: { mean: +(latSum / Math.max(1, steps)).toFixed(3), p95: +(lat[Math.floor(0.95 * (lat.length - 1))] || 0).toFixed(3), max: +latMax.toFixed(3), over1m: +(latOver / Math.max(1, steps)).toFixed(4) },
+    rescues: state.driveLive.rescues,
+    kmPerRescue: state.driveLive.rescues ? +(km / state.driveLive.rescues).toFixed(3) : null,
+    junctions, answers, steerMaeVsExpert: +(steerErr / Math.max(1, answers)).toFixed(4), speedMaeVsExpert: +(speedErr / Math.max(1, answers)).toFixed(3),
+    actMs: +(ms / Math.max(1, answers)).toFixed(2), collisions: events.counts.collision - crashesBefore,
+    perception: !!runner, cars: CARS, people: PEOPLE,
+  };
+  progress('Kész', `${state.drive.km} km, ${state.drive.rescues} mentés`, 1);
+  if (was === 'run') state.phase = 'run';
+}
+state.trainDriving = (o) => runDrivingTraining(o).then(() => state.drivingTraining);
+state.scoreDrive = (seconds) => (driving && driving.ready ? runDrive(seconds).then(() => state.drive) : null);
+
 // Mean of one grid channel over all samples: a check that the camera grids are not empty.
 function meanChannel(r, ch) {
   const n = GRID.size * GRID.size, C = GRID.channels;
@@ -826,7 +1023,7 @@ function placePeople() {
 // (M2.3); the expert driver takes the wheel in M2.5.
 let car = null, planner = null, expert = null, route = null, routeMesh = null;
 const TURN_NAMES = { left: 'balra', right: 'jobbra', straight: 'egyenesen' };
-const turnNow = { turn: null, distance: Infinity };
+const turnNow = { turn: null, distance: Infinity, at: -1 };
 const vehicle = new Vehicle();
 
 function setRoute(r) {

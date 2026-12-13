@@ -222,4 +222,38 @@ export class Dense {
   }
 }
 
-export const LAYERS = { conv: Conv, pool: MaxPool, dense: Dense };
+/**
+ * Appends the network's scalar inputs to the feature map below it (M5.3): the driving network
+ * reads a grid through its convolutions, then speed, the next turn, the light and the gap join
+ * the flattened features in front of the dense layers. The scalars sit in the input vector right
+ * after the grid (Network spec `extras`), so the layer reads them from the network input X, which
+ * Network.forward hands every layer. No parameters; the gradient of the grid features passes
+ * through, the scalars' own gradient is dropped (they are inputs, nothing learns them).
+ */
+export class Concat {
+  constructor(inShape, { extras, extrasAt }) {
+    if (!(extras > 0)) throw new Error('concat: the network spec needs extras > 0');
+    this.type = 'concat';
+    this.F = inShape[0] * inShape[1] * inShape[2]; this.E = extras; this.at = extrasAt;
+    this.outShape = [1, 1, this.F + extras];
+    this.out = new Float32Array(this.F + extras);
+  }
+
+  get params() { return []; }
+  get grads() { return []; }
+  config() { return { type: 'concat' }; }
+  init() {}
+
+  forward(input, off, X, xOff) {
+    const { F, E, at, out } = this;
+    for (let i = 0; i < F; i++) out[i] = input[off + i];
+    for (let i = 0; i < E; i++) out[F + i] = X[xOff + at + i];
+  }
+
+  backward(input, off, dOut, dIn) {
+    if (!dIn) return;
+    for (let i = 0; i < this.F; i++) dIn[i] = dOut[i];
+  }
+}
+
+export const LAYERS = { conv: Conv, pool: MaxPool, dense: Dense, concat: Concat };

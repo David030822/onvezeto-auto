@@ -6,9 +6,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runCity } from '../src/sim/harness.js';
 import { DemoRecorder, DEMO } from '../src/train/demos.js';
-import { INPUT_SIZE, fillInputs } from '../src/driving/inputs.js';
+import { INPUT_SIZE, GRID_SIZE, fillInputs } from '../src/driving/inputs.js';
 
-const emptyGrid = new Float32Array(INPUT_SIZE - 11);
+const emptyGrid = new Float32Array(GRID_SIZE);
 const observe = (ctx, out, offset, v) => fillInputs(out, offset, emptyGrid, { ...v, light: null, lead: null });
 
 async function record(seed, seconds) {

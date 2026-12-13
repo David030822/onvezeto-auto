@@ -60,7 +60,8 @@ already exists.
    light states) may be used by the simulator, the expert driver, training labels and scoring.
    Never by perception, the driving network or the safety layer at run time. This is enforced by
    module boundaries (see Layout) and a test. Navigation may know the street map, like a sat-nav,
-   but passes on only the next turn.
+   but passes on only the next turn and the posted speed limit where the car is (the limit added
+   by David's decision on 2026-12-13, M5.3).
 2. **Measured numbers only.** When a change touches a network, the sensors or performance, report
    numbers from a test run in the pull request and, where `PLAN.md` quotes one, update it there.
 3. **The networks are ours.** No ML library, no pretrained weights from elsewhere. Runtime
@@ -161,7 +162,7 @@ reference/        drone snapshot, read-only
 
 **Import rule:** `perception/`, `driving/` and `safety/` may import only from `nn/`, `sensors/`,
 `noise.js` and each other. Everything else they know arrives as arguments from `main.js`: camera
-frames, the car's own speed and pose, the next turn. `train/` is the one place where both sides
+frames, the car's own speed and pose, the next turn and the posted limit. `train/` is the one place where both sides
 meet. A test checks this (#13).
 
 ## Commands
@@ -183,7 +184,7 @@ npm run sim            # full city fast-forwarded (lights, 30 cars, parked cars,
                        # run, the expert alone for 10 minutes)
 ```
 
-Hash options: `#w123` seed, `#lanes` lane overlay (also the K key), `#route` planned route overlay, `#lights` signal states on the minimap, `#cars12` number of other cars (default 30, `#cars0` none), `#people20` pedestrians (default 50), `#nosensors` the car's cameras off, `#syncread` cameras read back synchronously, `#dataset` collect the perception dataset and report it (`#dataset-quick`: 120 views), `#train` collect, train the perception network in a worker and drive with detection on (`#train-quick`: 120 views, 4 epochs), `#ai` open the "what the AI sees" panel (also the I key), `#demos` record 4,000 expert demonstrations through the car's cameras and report them (`#demos-quick`: 200; `#train-demos` trains perception first so tracks, light and lead gap are filled), `#perception` train, then score perception for 120 simulated s and report recall and precision by class and distance (`#perception-quick`: quick training, 15 s), `#dump` with `#dataset` or `#perception` keeps the raw images for `tools/perception-lab.mjs`, `#bench` network and sensor
+Hash options: `#w123` seed, `#lanes` lane overlay (also the K key), `#route` planned route overlay, `#lights` signal states on the minimap, `#cars12` number of other cars (default 30, `#cars0` none), `#people20` pedestrians (default 50), `#nosensors` the car's cameras off, `#syncread` cameras read back synchronously, `#dataset` collect the perception dataset and report it (`#dataset-quick`: 120 views), `#train` collect, train the perception network in a worker and drive with detection on (`#train-quick`: 120 views, 4 epochs), `#ai` open the "what the AI sees" panel (also the I key), `#demos` record 4,000 expert demonstrations through the car's cameras and report them (`#demos-quick`: 200; `#train-demos` trains perception first so tracks, light and lead gap are filled), `#drive` record the expert in the empty city, train the driving network in a worker, let it drive 180 simulated s scored against the expert, then keep driving (`#drive-quick`: 200 samples, 6 epochs, 15 s; `#train-drive` trains perception first; `#drive-cars30-people50` with traffic; once trained, M cycles expert → manual → network; in the console `__app.scoreDrive(180)` scores again from the start and `__app.trainDriving({epochs})` retrains on the same demonstrations), `#perception` train, then score perception for 120 simulated s and report recall and precision by class and distance (`#perception-quick`: quick training, 15 s), `#dump` with `#dataset` or `#perception` keeps the raw images for `tools/perception-lab.mjs`, `#bench` network and sensor
 benchmark, `#fps` 20 s frame-rate run at 1920 × 1080 (`#fps-quick`: 4 s).
 
 Use the dependency versions from `reference/felderito-dron/package.json` to start with.

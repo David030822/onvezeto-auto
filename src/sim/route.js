@@ -100,7 +100,7 @@ export function buildRoute(graph, ids, fromS, toS) {
     if (!joined) add(x0, z0);
     offsets.push(cum[cum.length - 1]);
     for (let k = 1; k < lane.points.length; k++) add(lane.points[k][0], lane.points[k][1]);
-    if (lane.kind === 'connector') junctions.push({ s: offsets[offsets.length - 1], turn: lane.turn, node: lane.node, lane: id });
+    if (lane.kind === 'connector') junctions.push({ s: offsets[offsets.length - 1], end: cum[cum.length - 1], turn: lane.turn, node: lane.node, lane: id });
   }
   const endS = offsets[offsets.length - 1] + toS;
   return {
@@ -126,17 +126,31 @@ export function routePoint(route, s, out = { x: 0, z: 0, heading: 0 }) {
 }
 
 /**
- * The next junction ahead of route distance s: its turn ('left' | 'straight' | 'right') and the
- * distance to where its connector begins. Inside a junction, the next one is the following
- * junction. { turn: null, distance: Infinity } once no junction is left before the destination.
- * This is all the AI side will be told about the route.
+ * The next junction ahead of route distance s (the rear axle's): its turn ('left' | 'straight' |
+ * 'right') and the distance to where its connector begins. Inside a junction it is that junction,
+ * at distance 0, until the rear axle has left the connector: the turn is driven there, and a
+ * driver told only about the following junction would not know which way to go (found in M5.3,
+ * when the driving network lost the turn just as it began). `at` is the connector's start along
+ * the route, which names the junction. { turn: null, distance: Infinity } once no junction is left
+ * before the destination. This is all the AI side will be told about the route.
  */
-export function nextTurn(route, s, out = { turn: null, distance: Infinity }) {
-  out.turn = null; out.distance = Infinity;
+export function nextTurn(route, s, out = { turn: null, distance: Infinity, at: -1 }) {
+  out.turn = null; out.distance = Infinity; out.at = -1;
   for (const j of route.junctions) {
-    if (j.s >= s && j.s < route.endS) { out.turn = j.turn; out.distance = j.s - s; break; }
+    if (j.end > s && j.s < route.endS) { out.turn = j.turn; out.distance = Math.max(0, j.s - s); out.at = j.s; break; }
   }
   return out;
+}
+
+/**
+ * The posted limit (m/s) of the route's lane at route distance s: what a sat-nav shows from its
+ * map (M5.3, decided with David; the HUD shows the same, #65). The AI side gets this and nextTurn.
+ */
+export function limitAt(graph, route, s) {
+  const o = route.offsets;
+  let lo = 0, hi = o.length - 1;                            // last k with offsets[k] <= s
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (o[m] <= s) lo = m; else hi = m - 1; }
+  return graph.lanes[route.lanes[lo]].speed;
 }
 
 /**

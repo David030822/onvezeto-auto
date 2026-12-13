@@ -11,7 +11,7 @@
 // keeps computing what it would do, and that is the label), the way DART-style noise injection
 // teaches recovery: the states come from slightly wrong driving, the labels from the expert.
 import { mulberry32 } from '../noise.js';
-import { nextTurn } from '../sim/route.js';
+import { nextTurn, limitAt } from '../sim/route.js';
 import { STEP } from '../sim/vehicle.js';
 
 export const DEMO = Object.freeze({
@@ -31,7 +31,7 @@ export class DemoRecorder {
    * @param {{seed: number, capacity: number, inputSize: number,
    *          observe: (ctx: object, out: Float32Array, offset: number, v: object) => void}} opts
    *   observe writes one input vector; v carries what the recorder already knows that the car may
-   *   know too: its speed and the next turn.
+   *   know too: its speed, and from the sat-nav the next turn and the posted limit.
    */
   constructor({ seed, capacity, inputSize, observe, demo = DEMO }) {
     this.rand = mulberry32((seed ^ 0x5eed) >>> 0);
@@ -48,8 +48,8 @@ export class DemoRecorder {
     this.nextPush = this._between(demo.perturb.gap);
     this.pushEnds = -1;
     this.pushes = 0;
-    this.v = { speed: 0, turn: null, turnDistance: Infinity };
-    this._turn = { turn: null, distance: Infinity };
+    this.v = { speed: 0, limit: 0, turn: null, turnDistance: Infinity };
+    this._turn = { turn: null, distance: Infinity, at: -1 };
   }
 
   _between([a, b]) { return a + (b - a) * this.rand(); }
@@ -61,17 +61,19 @@ export class DemoRecorder {
    * pushes; returns true when a sample is due (then call sample(), after the cameras have looked,
    * which in the page takes a render and a read-back).
    * @param {number} t  simulated time after the step
-   * @param {{traffic: object, expert: object}} ctx
+   * @param {{traffic: object|null, push?: {egoSteerOffset: number}, expert: object}} ctx  without
+   *   traffic (an empty city, #cars0) the push goes to ctx.push, which the page adds to the
+   *   expert's steering itself.
    */
   step(t, ctx) {
-    const { traffic, expert } = ctx, p = this.demo.perturb;
+    const { expert } = ctx, p = this.demo.perturb, push = ctx.traffic || ctx.push;
     if (this.pushEnds < 0 && t >= this.nextPush) {
       const side = this.rand() < 0.5 ? -1 : 1;
-      traffic.egoSteerOffset = side * this._between(p.steer);
+      push.egoSteerOffset = side * this._between(p.steer);
       this.pushEnds = t + this._between(p.length);
       this.pushes++;
     } else if (this.pushEnds >= 0 && (t >= this.pushEnds || Math.abs(expert.lateral) > p.maxLateral)) {
-      traffic.egoSteerOffset = 0;
+      push.egoSteerOffset = 0;
       this.pushEnds = -1;
       this.nextPush = t + this._between(p.gap);
     }
@@ -81,7 +83,7 @@ export class DemoRecorder {
   /**
    * Records one sample: the inputs through observe, the expert's labels, whether a push is on.
    * @param {number} t
-   * @param {{traffic: object, car: object, expert: object}} ctx
+   * @param {{traffic: object|null, car: object, expert: object}} ctx
    */
   sample(t, ctx) {
     if (this.full) return false;
@@ -90,19 +92,23 @@ export class DemoRecorder {
     const i = this.count++;
     const v = this.v;
     v.speed = car.speed;
+    v.limit = limitAt(expert.graph, expert.route, expert.s);
     nextTurn(expert.route, expert.s, this._turn);
     v.turn = this._turn.turn; v.turnDistance = this._turn.distance;
     this.observe(ctx, this.inputs, i * this.inputSize, v);
     // Labels: the expert's own steering (without the push) and where its acceleration takes it.
+    // Without traffic nothing but the speed profile limits the expert, and its PID heads for the
+    // profile's speed: that is the label then, the same target the network's PID will be given.
     this.labels[i * 2] = expert.controls.steer;
-    this.labels[i * 2 + 1] = Math.max(0, Math.min(this.demo.maxSpeed, car.speed + traffic.ego.acc * this.demo.horizon));
+    const target = traffic ? car.speed + traffic.ego.acc * this.demo.horizon : expert.targetSpeed;
+    this.labels[i * 2 + 1] = Math.max(0, Math.min(this.demo.maxSpeed, target));
     this.perturbed[i] = this.pushEnds >= 0 ? 1 : 0;
     this.times[i] = t;
     return true;
   }
 
   /** Stops any push (the end of a run), so the car is left to the expert alone. */
-  stop(ctx) { ctx.traffic.egoSteerOffset = 0; this.pushEnds = -1; }
+  stop(ctx) { (ctx.traffic || ctx.push).egoSteerOffset = 0; this.pushEnds = -1; }
 
   /** The recorded samples, trimmed to the count. */
   result() {
