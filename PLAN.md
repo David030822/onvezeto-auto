@@ -269,7 +269,7 @@ Measured rates applied to the planned workloads. Data collection is still a gues
 | Driving network | 32 × 32 × 4 grid | **0.24 ms** per step | ~0.4 ms |
 | Driving training | 6,000 frames × 15 epochs | **32 s** on one thread (about 9 s on 4 workers, by the same scaling) | about half a minute |
 | RGB-D capture | 256 × 160, two passes | **1.1 ms** per frame under load, **2.0 ms** in the city | not estimated |
-| Data collection | 1,200 labelled views (perception), ~4,000 expert frames | perception: **100 s** for 1,200 views on the container's software GPU (83 ms per view), not yet measured on the Mac, where a capture is 2.0 ms instead of about 60; expert frames not measured yet | 30–60 s |
+| Data collection | 1,200 labelled views (perception), ~4,000 expert frames | perception: **100 s** for 1,200 views on the container's software GPU (83 ms per view), not yet measured on the Mac, where a capture is 2.0 ms instead of about 60; expert demonstrations (M5.2, #91): **77 ms per sample** in the container (wide-camera capture 70 ms, grid 4 ms), so about 5 min for 4,000; the simulation alone records 770 samples/s in Node; Mac not yet measured (about 6 ms per sample expected from its 2 ms capture) | 30–60 s |
 | **First load in total** | | **about 1–1.5 minutes** with 4 workers and the 30–60 s guess for collection | 1–3 minutes |
 
 **Sizes confirmed.** The perception candidate (12/24 filters) and the driving candidate stay.

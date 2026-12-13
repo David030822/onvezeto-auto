@@ -114,6 +114,7 @@ export class Traffic {
     // The ego car is agent 0. It starts external (driven elsewhere); setEgoDriven(true) hands it
     // to the same IDM, lights, slots and zebras as everyone else (M3.6).
     this.ego = ego ? this.makeAgent(0, ego.vehicle, ego.expert, true, true) : null;
+    this.egoSteerOffset = 0;          // added to the ego car's steering while the traffic drives it (M5.2)
     if (ego) this.agents.push(this.ego);
     this.zebras = graph.lanes.map(() => null);                    // lane → [{s0, s1, ci}] (setPeople)
     this.busy = new Uint8Array(0);                                 // crossing → someone on it
@@ -125,7 +126,7 @@ export class Traffic {
     const record = { cls: 'car', id, x: vehicle.x, y: 0, z: vehicle.z, h: CAR.height, r: CAR.length / 2, rot: 0,
       heading: vehicle.heading, speed: 0, length: CAR.length, width: CAR.width, color: 0 };
     return { id, vehicle, expert, external, ego, laneIdx: 0, routeRef: expert.route, lane: -1, laneS: 0,
-      hold: -1, heldFor: 0, stopped: 0, maxStopped: 0, minGap: Infinity, spin: 0, front: 0, record,
+      hold: -1, heldFor: 0, acc: 0, stopped: 0, maxStopped: 0, minGap: Infinity, spin: 0, front: 0, record,
       stopAt: Infinity, zebraAt: Infinity, redRuns: 0, redHeld: false, waitRed: false, stoppedFree: 0, maxStoppedFree: 0,
       controls: { steer: 0, throttle: 0, brake: 0 } };
   }
@@ -402,6 +403,9 @@ export class Traffic {
       if (a.zebraAt !== Infinity) acc = Math.min(acc, idmAccel(v, v0, a.zebraAt - o.zebraGap + IDM.gap, v));
       const c = a.controls;
       c.steer = ex.controls.steer;
+      // Demonstrations (M5.2): the recorder pushes the ego car off its line with a steering offset;
+      // the expert's own steering stays the label. acc is kept as the target-speed label's source.
+      if (a.ego) { c.steer = Math.max(-1, Math.min(1, c.steer + this.egoSteerOffset)); a.acc = acc; }
       if (acc >= 0) {
         const resist = v > 0 ? VEHICLE.rolling + VEHICLE.air * v * v : 0;
         c.throttle = Math.min(1, (acc + resist) / driveAccel(v)); c.brake = 0;

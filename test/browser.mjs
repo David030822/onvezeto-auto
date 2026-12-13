@@ -405,6 +405,21 @@ try {
       console.log(`dataset-quick: ${d.views} views in ${d.seconds} s (${d.msPerView} ms each), ${d.samples} samples, hash ${d.hash} twice; train ${d.classes.map((c, i) => `${c} ${d.train[i]}`).join(', ')}; val ${d.val.join(' / ')}`);
     }
 
+    // #demos-quick (M5.2, #91): the expert's demonstrations recorded through the car's own wide
+    // camera: 200 samples, some during pushes, no crashes, and camera grids that saw the road.
+    {
+      const { page: dmPage, app: dmApp } = await open(`${base}#demos-quick`, 'demos-quick');
+      const d = dmApp && dmApp.demos;
+      if (!d) fail('demos-quick: no result');
+      else {
+        if (!(d.count === 200 && d.pushes > 0 && d.pushedShare > 0 && d.crashes === 0)) fail(`demos-quick: ${JSON.stringify(d)}`);
+        if (!(d.groundSeen > 0.1 && d.paintSeen > 0.005)) fail(`demos-quick: the camera grids look empty ${JSON.stringify(d)}`);
+        console.log(`demos-quick: ${d.count} samples over ${d.simulatedSeconds} simulated s in ${d.wallSeconds} s (${d.msPerSample} ms each: capture ${d.captureMsPerSample}, grid ${d.gridMsPerSample}), ` +
+          `${d.pushes} pushes (${(100 * d.pushedShare).toFixed(1)}% of samples), ${d.crashes} crashes, ground seen in ${(100 * d.groundSeen).toFixed(1)}% of cells, labels ${d.labelHash}`);
+      }
+      await dmPage.close();
+    }
+
     // #train-quick (M4.4, #73): collection, two training rounds in a worker while the page keeps
     // drawing, then detection running in one worker per camera.
     const { page: trPage, app: trApp } = await open(`${base}#train-quick`, 'train-quick');
