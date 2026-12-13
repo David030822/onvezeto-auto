@@ -158,12 +158,15 @@ async function carViewChecks(page) {
 
 // Traffic (M3.2, #51): 30 cars drive, nobody runs a red light, and the screenshot shows them.
 async function trafficChecks(page) {
-  const read = () => page.evaluate(() => ({ ...window.__app.traffic, t: window.__app.lights.t, dc: window.__app.drawCalls }));
+  const read = () => page.evaluate(() => ({ ...window.__app.traffic, t: window.__app.lights.t, dc: window.__app.drawCalls, f: window.__app.frameCount }));
   const a = await read();
   if (!(a.cars === 30)) fail(`traffic: ${a.cars} cars, expected 30`);
   const parked = await page.evaluate(() => window.__app.city.parkedCars);
   if (!(parked === 60)) fail(`parking: ${parked} parked cars, expected 60`);
+  // At least 4 s and 10 drawn frames: the CI runner's software GPU can spend seconds on single
+  // frames (more so right after the sensor checks), and traffic only moves when a frame runs.
   await page.waitForTimeout(4000);
+  await page.waitForFunction((f) => window.__app.frameCount >= f + 10, a.f, { timeout: 60000 });
   const b = await read();
   if (!(b.distance > a.distance + 10)) fail(`traffic: cars covered only ${(b.distance - a.distance).toFixed(1)} m`);
   if (b.redRuns !== 0) fail(`traffic: ${b.redRuns} red-light runs`);
@@ -227,8 +230,10 @@ async function sensorChecks(page) {
   }
   // The car's own body: the bottom rows of the wide camera look at the road a few metres ahead,
   // never at the bonnet (it would be under 1.5 m away; the road in the bottom row is about 2.6 m).
+  // The limit is the bonnet's, not the road's: a pedestrian, a pole or a queued car can come within
+  // 2 m of the camera (1.98 m was seen in one local run of four).
   const near = await page.evaluate(() => window.__app.sensorNearest('wide'));
-  if (!(near > 2)) fail(`sensors: something ${near} m from the wide camera (the car's own body?)`);
+  if (!(near > 1.5)) fail(`sensors: something ${near} m from the wide camera (the car's own body?)`);
   const shot = await page.evaluate(() => window.__app.sensorImage('wide'));
   await writeFile('shot-sensor-wide.png', Buffer.from(shot.split(',')[1], 'base64'));
   const shotN = await page.evaluate(() => window.__app.sensorImage('narrow'));
