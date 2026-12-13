@@ -203,16 +203,20 @@ async function sensorChecks(page) {
   const read = () => page.evaluate(() => ({ s: JSON.parse(JSON.stringify(window.__app.sensors)), f: window.__app.frameCount, t: performance.now() }));
   const a = await read();
   if (!a.s || !a.s.wide || !a.s.narrow) { fail(`sensors: no rig in window.__app.sensors (${JSON.stringify(a.s)})`); return; }
+  // At least 6 s and one new image: on the CI runner's software GPU a single read-back can take
+  // several seconds, so a fixed window can end before any image is in.
   await page.waitForTimeout(6000);
+  await page.waitForFunction((n) => window.__app.sensors.wide.frame + window.__app.sensors.narrow.frame > n, a.s.wide.frame + a.s.narrow.frame, { timeout: 60000 }).catch(() => {});
   const b = await read();
   const secs = (b.t - a.t) / 1000, frames = b.f - a.f;
   const hz = (k) => (b.s[k].frame - a.s[k].frame) / secs;
   if (!(frames > 0)) fail('sensors: the main view stopped rendering');
   const total = hz('wide') + hz('narrow');
   if (b.s.slow) {
-    // Slow-GPU mode (SLOW in rig.js, below 10 frames/s): a capture at most every 2 s, so between
-    // 0.1 and 0.55 captures/s over the 6 s window.
-    if (!(total >= 0.1 && total <= 0.55)) fail(`sensors: slow mode at ${(frames / secs).toFixed(1)} frames/s gave ${total.toFixed(2)} captures/s, expected one every 2 s`);
+    // Slow-GPU mode (SLOW in rig.js, below 10 frames/s): a capture starts at most every 2 s, so
+    // the window holds at least one image and no more than one per 2 s (plus the one in flight).
+    const n = total * secs;
+    if (!(n >= 1 && n <= Math.floor(secs / 2) + 1)) fail(`sensors: slow mode at ${(frames / secs).toFixed(1)} frames/s gave ${n.toFixed(0)} captures in ${secs.toFixed(1)} s, expected one every 2 s`);
     console.log(`sensors: slow-GPU mode (${b.s.frameMs} ms per frame), ${total.toFixed(2)} captures/s`);
   } else {
     // The rig starts the next camera only once the previous image is in, so a GPU slower than
