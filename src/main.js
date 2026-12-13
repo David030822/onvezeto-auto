@@ -86,7 +86,11 @@ const AI_PANEL = /(^#|[#-])ai($|-)/.test(hash);           // open the "what the 
 const LEARN = TRAIN && !(SCORE || DATASET_RUN || DEMOS_RUN || DRIVE_RUN || DAGGER_RUN);
 const STORED = !TRAIN && !(SCORE || DATASET_RUN || DEMOS_RUN || DRIVE_RUN || DAGGER_RUN);
 const NOCACHE = /nocache/.test(hash);
-const EXPERT = /expert/.test(hash);                     // start with the expert at the wheel even with stored weights
+const EXPERT = /expert/.test(hash);
+// #eval (M5.7, #96): the stored networks drive 20 simulated minutes in traffic from the start
+// pose, scored against the simulator (collisions, red lights, safety interventions, lateral
+// error); with #nosafety for the comparison. #eval-quick drives 30 s. npm run drive-eval runs it.
+const EVAL = /eval/.test(hash);                     // start with the expert at the wheel even with stored weights
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
@@ -306,7 +310,10 @@ function netControls() {
   expert.update(vehicle);
   // Standing while the expert would go: in traffic, while its IDM would accelerate (not at a red
   // light or behind a queue); in an empty city, while its speed profile is above walking pace.
-  const wouldGo = traffic ? traffic.ego.acc > 0.5 : expert.targetSpeed > 2;
+  // Not when the expert's only reason to move is to creep up to a stop line a few metres on: the
+  // safety layer stops for a red head a little short of the expert's line (M5.7), and that wait
+  // is not a stall.
+  const wouldGo = traffic ? traffic.ego.acc > 0.5 && traffic.ego.stopAt > 8 : expert.targetSpeed > 2;
   netStall = Math.abs(vehicle.speed) < 0.3 && wouldGo ? netStall + STEP : 0;
   if (Math.abs(expert.lateral) > DRIVE.rescueLateral || netStall > DRIVE.stallTime) {
     routePoint(expert.route, expert.s, rescuePoint);
@@ -494,6 +501,7 @@ async function start() {
     if (DAGGER_RUN) await runDagger(); else await runDrive();
   }
   if (SCORE && rig) { await runPerceptionScore(); return; }
+  if (EVAL) { await runEval(stored); return; }
   setView('chase');
   if ((((DRIVE_RUN || DAGGER_RUN || LEARN) && driving) || stored) && !EXPERT) setDriver('net');   // after training or a scored drive, the network drives
   if (AI_PANEL) setAiPanel(true);
@@ -774,7 +782,8 @@ async function runDrivingTraining(o = {}) {
   // The quick run records only 50 s, so its stretches are shorter to leave something to validate on.
   const { train, val } = splitByStretch(demos.times, QUICK ? { stretch: 4 } : {});
   const turnCopies = o.turnCopies ?? DRIVING_TRAINING.turnCopies, turnAbove = o.turnAbove ?? DRIVING_TRAINING.turnAbove;
-  const tr = packDriving(demos, train, { turnAbove, turnCopies }), va = packDriving(demos, val);
+  const { startBelow, startAbove, startCopies } = DRIVING_TRAINING;
+  const tr = packDriving(demos, train, { turnAbove, turnCopies, startBelow, startAbove, startCopies }), va = packDriving(demos, val);
   // The best constant answers (medians of the training labels, one per sample), as a floor for the errors.
   const median = (j, scale) => { const a = Array.from(train, (k) => demos.labels[k * 2 + j] / scale); a.sort((p, q) => p - q); return a[a.length >> 1]; };
   const ms = median(0, 1), mv = median(1, SPEED_SCALE);
@@ -782,7 +791,7 @@ async function runDrivingTraining(o = {}) {
   for (let k = 0; k < va.count; k++) { cs += Math.abs(va.Y[k * 2] - ms); cv += Math.abs(va.Y[k * 2 + 1] - mv) * SPEED_SCALE; }
   const constant = { steerMae: +(cs / Math.max(1, va.count)).toFixed(4), speedMae: +(cv / Math.max(1, va.count)).toFixed(3) };
   const epochs = o.epochs || (QUICK ? DRIVING_TRAINING.quickEpochs : DRIVING_TRAINING.epochs);
-  const curve = [], counts = { trainSamples: tr.distinct, trainRows: tr.count, validationSamples: va.count, turnAbove, turnCopies };
+  const curve = [], counts = { trainSamples: tr.distinct, trainRows: tr.count, validationSamples: va.count, turnAbove, turnCopies, startCopies };
   driving = driving || new DrivingRunner(drivingWorkerCode);
   progress('Vezetés tanítása', `${counts.trainSamples} minta`, 0);
   await nextFrame();
@@ -906,6 +915,22 @@ function safetyReport(before) {
   for (const k in st.causes) causes[k] = st.causes[k] - before.causes[k];
   return { on: true, interventions: st.interventions - before.interventions, overrideSeconds: +((st.steps - before.steps) * STEP).toFixed(1),
     brakeSeconds: +((st.brakeSteps - before.brakeSteps) * STEP).toFixed(2), causes, gridMs: st.gridMs };
+}
+async function runEval(stored) {
+  if (!stored || !rig) { state.eval = { error: `no stored networks (${JSON.stringify(state.weights)})` }; state.phase = 'error'; return; }
+  const seconds = QUICK ? 30 : 1200;
+  await runDrive(seconds);
+  const d = state.drive, s = d.safety;
+  state.eval = {
+    seed, seconds, safety: SAFETY_ON, weights: state.weights.source, km: d.km, meanSpeedKmh: d.meanSpeedKmh,
+    collisions: d.collisions, redRuns: d.redRuns, rescues: d.rescues, junctions: d.junctions, lateral: d.lateral,
+    interventions: s.on ? s.interventions : null, kmPerIntervention: s.on && s.interventions ? +(d.km / s.interventions).toFixed(3) : null,
+    safetyCauses: s.on ? s.causes : null, overrideSeconds: s.on ? s.overrideSeconds : null, brakeSeconds: s.on ? s.brakeSeconds : null,
+    wallSeconds: d.wallSeconds,
+    events: events.list.filter((e) => e.type === 'collision' || e.type === 'red').slice(-20),
+  };
+  progress('Kész', `${d.km} km, ${d.collisions} ütközés, ${d.redRuns} piros`, 1);
+  state.phase = 'done';
 }
 // The speed label the demonstrations use (demos.js): in traffic where the expert's IDM acceleration
 // takes it in 1 s, otherwise its speed profile.

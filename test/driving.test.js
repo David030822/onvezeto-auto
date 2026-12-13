@@ -127,3 +127,15 @@ test('mergeDemos keeps both sets and their stretches apart for the split', async
   assert.ok(heldA > 0 && heldB > 0, `both sets have held-out stretches (${heldA}, ${heldB})`);
   assert.equal(train.length + val.length, 900);
 });
+
+test('pulling away is weighted: standing samples whose label asks to go are copied startCopies times', () => {
+  const size = INPUT_SIZE, n = 4, inputs = new Float32Array(n * size), labels = new Float32Array(n * 2);
+  // 0: standing, label 2 m/s (pulling away); 1: standing, label 0; 2: moving 8 m/s, label 9; 3: standing, sharp turn label.
+  const speeds = [0, 0, 8, 0], targets = [2, 0, 9, 2], steers = [0, 0, 0, 0.6];
+  for (let k = 0; k < n; k++) { inputs[k * size + GRID.size * GRID.size * GRID.channels] = speeds[k] / 20; labels[k * 2] = steers[k]; labels[k * 2 + 1] = targets[k]; }
+  const demos = { inputs, labels, inputSize: size, count: n };
+  const { startBelow, startAbove, startCopies, turnAbove, turnCopies } = DRIVING_TRAINING;
+  const p = packDriving(demos, [0, 1, 2, 3], { startBelow, startAbove, startCopies, turnAbove, turnCopies });
+  assert.equal(p.count, startCopies + 1 + 1 + Math.max(startCopies, turnCopies));
+  assert.equal(packDriving(demos, [0, 1, 2, 3]).count, 4, 'no weighting without the options');
+});

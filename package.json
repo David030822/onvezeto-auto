@@ -11,7 +11,8 @@
     "bench:nn": "node bench/nn.mjs",
     "sim": "node bench/sim.mjs",
     "test:browser": "node build.mjs && node test/browser.mjs",
-    "pretrain": "node tools/pretrain.mjs"
+    "pretrain": "node tools/pretrain.mjs",
+    "drive-eval": "node tools/drive-eval.mjs"
   },
   "dependencies": {
     "three": "^0.187.0"

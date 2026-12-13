@@ -10,6 +10,7 @@
 import { mulberry32 } from '../noise.js';
 import { encodeLabel } from '../driving/net.js';
 import { DEMO } from './demos.js';
+import { GRID_SIZE } from '../driving/inputs.js';
 
 export const DRIVING_TRAINING = Object.freeze({
   stretch: 20,          // s of driving that stay together on one side of the split
@@ -23,6 +24,12 @@ export const DRIVING_TRAINING = Object.freeze({
   // `turnCopies` times, so the network does not settle for the straight-ahead average there.
   turnAbove: 0.25,
   turnCopies: 3,
+  // Pulling away (M5.7): in traffic the expert stands a lot, and a standing car's samples mostly
+  // say "keep standing", so the network learned to stay put at a green light. Samples where the
+  // car is below startBelow m/s and the label asks for at least startAbove are put in startCopies times.
+  startBelow: 0.5,
+  startAbove: 1,
+  startCopies: 5,
 });
 
 /**
@@ -45,8 +52,13 @@ export function splitByStretch(times, { stretch = DRIVING_TRAINING.stretch, ever
  * packed with the defaults of 1 copy, so its errors are per real sample).
  * @param {{inputs: Float32Array, labels: Float32Array, inputSize: number}} demos
  */
-export function packDriving(demos, rows, { turnAbove = 1, turnCopies = 1 } = {}) {
-  const size = demos.inputSize, copies = (k) => (Math.abs(demos.labels[k * 2]) >= turnAbove ? turnCopies : 1);
+export function packDriving(demos, rows, { turnAbove = 1, turnCopies = 1, startBelow = 0, startAbove = Infinity, startCopies = 1 } = {}) {
+  const size = demos.inputSize;
+  const copies = (k) => {
+    const speed = demos.inputs[k * size + GRID_SIZE] * 20;          // the speed input (inputs.js, scaled by 20)
+    const start = speed < startBelow && demos.labels[k * 2 + 1] >= startAbove ? startCopies : 1;
+    return Math.max(start, Math.abs(demos.labels[k * 2]) >= turnAbove ? turnCopies : 1);
+  };
   let n = 0;
   for (const k of rows) n += copies(k);
   const X = new Float32Array(n * size), Y = new Float32Array(n * 2);

@@ -13,7 +13,7 @@
  * encoding, the input layout, the classes or the training labels. A cached or bundled set with
  * another version is ignored. (The architecture is checked separately, from the networks' specs.)
  */
-export const WEIGHTS_VERSION = 1;
+export const WEIGHTS_VERSION = 2;   // 2: pull-away samples weighted (M5.7)
 export const CACHE_KEY = 'onvezeto-auto-weights';
 
 function toBase64(f32) {
