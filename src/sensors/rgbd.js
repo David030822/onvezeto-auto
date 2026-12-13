@@ -43,6 +43,9 @@ export function createDepthMaterial(far) {
 
 export const RGBD_DEFAULTS = Object.freeze({ width: 256, height: 160, fov: 60, near: 0.5, far: 400 });
 
+/** Milliseconds after which poll(true) reads a capture whose fence has not signalled. */
+export const STALL_MS = 400;
+
 export class RGBDCamera {
   /**
    * @param {THREE.WebGLRenderer} renderer
@@ -70,10 +73,72 @@ export class RGBDCamera {
     this.camera = new THREE.PerspectiveCamera(fov, width / height, near, far);
     this.tanHalf = Math.tan(THREE.MathUtils.degToRad(fov / 2));
     this._clear = new THREE.Color();                 // reused: no allocation per capture
+    this._pbo = null;                                // pixel buffers for begin()/poll(), WebGL2 only
+    this._sync = null;                               // fence of the capture in flight
+    this._began = 0;                                 // when it was started (performance.now())
   }
 
   /** Renders colour + depth from the given pose and reads both back to the CPU. */
   capture(position, quaternion) {
+    this._render(position, quaternion, false);
+    this._decode();
+  }
+
+  /**
+   * Asynchronous capture (M4.1): renders both passes now, but the GPU copies the pixels into
+   * pixel buffer objects and the CPU collects them a frame or two later with poll(), so the frame
+   * loop never waits for the GPU to finish. Without WebGL2 it falls back to capture().
+   * Returns false while an earlier capture is still in flight.
+   */
+  begin(position, quaternion) {
+    if (this._sync) return false;
+    const gl = this.renderer.getContext();
+    if (typeof WebGL2RenderingContext === 'undefined' || !(gl instanceof WebGL2RenderingContext)) {
+      this.capture(position, quaternion);
+      return true;
+    }
+    if (!this._pbo) {
+      // Allocated once; each capture reuses them (no allocation in the frame loop).
+      this._pbo = [gl.createBuffer(), gl.createBuffer()];
+      for (const b of this._pbo) {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, this.rgba.byteLength, gl.STREAM_READ);
+      }
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    }
+    this._render(position, quaternion, true);
+    this._sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    this._began = performance.now();
+    return true;
+  }
+
+  /** True once the capture started by begin() has arrived in rgba and depth. */
+  poll(force = false) {
+    if (!this._sync) return false;
+    const gl = this.renderer.getContext();
+    const r = gl.clientWaitSync(this._sync, 0, 0);
+    // With force, a fence that has not signalled after STALL_MS is read anyway: getBufferSubData
+    // then waits for the GPU. Only for callers that wait on purpose (tests, captureNow): in the
+    // frame loop that wait blocked the main thread for seconds on the GitHub runner's software GPU.
+    if (r === gl.TIMEOUT_EXPIRED && !(force && performance.now() - this._began >= STALL_MS)) return false;
+    gl.deleteSync(this._sync);
+    this._sync = null;
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this._pbo[0]);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.rgba);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this._pbo[1]);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.packed);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    this._decode();
+    return true;
+  }
+
+  /** True while a capture started by begin() has not arrived yet. */
+  get pending() { return !!this._sync; }
+
+  // Colour pass, then depth pass. With toBuffers, each read goes into a pixel buffer object
+  // while the target is still bound, instead of to the CPU.
+  _render(position, quaternion, toBuffers) {
     const { renderer, scene, camera, width: W, height: H } = this;
     camera.position.copy(position);
     camera.quaternion.copy(quaternion);
@@ -81,7 +146,7 @@ export class RGBDCamera {
 
     renderer.setRenderTarget(this.colorTarget);
     renderer.render(scene, camera);
-    renderer.readRenderTargetPixels(this.colorTarget, 0, 0, W, H, this.rgba);
+    this._read(this.colorTarget, this.rgba, toBuffers ? this._pbo[0] : null);
 
     // Depth pass: fog and background off, white clear colour so empty pixels decode as far.
     const bg = scene.background, fog = scene.fog;
@@ -93,14 +158,29 @@ export class RGBDCamera {
     renderer.setRenderTarget(this.depthTarget);
     renderer.clear();
     renderer.render(scene, camera);
-    renderer.readRenderTargetPixels(this.depthTarget, 0, 0, W, H, this.packed);
+    this._read(this.depthTarget, this.packed, toBuffers ? this._pbo[1] : null);
     scene.overrideMaterial = null;
     scene.background = bg; scene.fog = fog;
     renderer.setClearColor(this._clear, oldAlpha);
     renderer.setRenderTarget(null);
+  }
 
-    // WebGL rows start at the bottom; flip so that row 0 is the top of the image.
-    const { packed, depth, far } = this;
+  _read(target, out, pbo) {
+    if (!pbo) {
+      this.renderer.readRenderTargetPixels(target, 0, 0, this.width, this.height, out);
+      return;
+    }
+    // The target is bound by setRenderTarget(); readPixels into a bound PIXEL_PACK_BUFFER returns
+    // at once and the copy happens on the GPU.
+    const gl = this.renderer.getContext();
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+    gl.readPixels(0, 0, this.width, this.height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+  }
+
+  // WebGL rows start at the bottom; flip so that row 0 is the top of the image.
+  _decode() {
+    const { packed, depth, far, width: W, height: H } = this;
     for (let y = 0; y < H; y++) {
       const src = (H - 1 - y) * W * 4;
       for (let x = 0; x < W; x++) {
@@ -122,6 +202,12 @@ export class RGBDCamera {
   }
 
   dispose() {
+    if (this._pbo) {
+      const gl = this.renderer.getContext();
+      if (this._sync) gl.deleteSync(this._sync);
+      for (const b of this._pbo) gl.deleteBuffer(b);
+      this._pbo = null; this._sync = null;
+    }
     this.colorTarget.dispose();
     this.depthTarget.dispose();
     this.depthMaterial.dispose();

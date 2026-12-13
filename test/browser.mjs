@@ -12,7 +12,7 @@
 // `npx playwright install chromium` once. CHROMIUM_PATH points it at another binary instead.
 import { chromium } from 'playwright';
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join, extname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -158,14 +158,18 @@ async function carViewChecks(page) {
 
 // Traffic (M3.2, #51): 30 cars drive, nobody runs a red light, and the screenshot shows them.
 async function trafficChecks(page) {
-  const read = () => page.evaluate(() => ({ ...window.__app.traffic, t: window.__app.lights.t, dc: window.__app.drawCalls }));
+  const read = () => page.evaluate(() => ({ ...window.__app.traffic, t: window.__app.lights.t, dc: window.__app.drawCalls, f: window.__app.frameCount }));
   const a = await read();
   if (!(a.cars === 30)) fail(`traffic: ${a.cars} cars, expected 30`);
   const parked = await page.evaluate(() => window.__app.city.parkedCars);
   if (!(parked === 60)) fail(`parking: ${parked} parked cars, expected 60`);
+  // Wait for the cars to cover 10 m rather than for a fixed time: the CI runner's software GPU
+  // can spend seconds on single frames (more so right after the sensor checks), the simulation
+  // advances at most 0.1 s per frame, and the stats are refreshed once a second.
   await page.waitForTimeout(4000);
+  await page.waitForFunction((d) => window.__app.traffic.distance > d + 10, a.distance, { timeout: 60000 }).catch(() => {});
   const b = await read();
-  if (!(b.distance > a.distance + 10)) fail(`traffic: cars covered only ${(b.distance - a.distance).toFixed(1)} m`);
+  if (!(b.distance > a.distance + 10)) fail(`traffic: cars covered only ${(b.distance - a.distance).toFixed(1)} m in ${(b.t - a.t).toFixed(2)} simulated s and ${b.f - a.f} frames`);
   if (b.redRuns !== 0) fail(`traffic: ${b.redRuns} red-light runs`);
   // A view along a busy street: from above the ego car, looking ahead.
   await page.evaluate(() => { const c = window.__app.car; window.__app.view([c.x - Math.cos(c.heading) * 40, 30, c.z - Math.sin(c.heading) * 40], [c.x + Math.cos(c.heading) * 30, 0, c.z + Math.sin(c.heading) * 30]); });
@@ -192,6 +196,56 @@ async function trafficChecks(page) {
   console.log(`traffic: ${b.cars} cars, ${b.moving} moving, ${(b.distance / 1000).toFixed(2)} km driven by ${b.t.toFixed(1)} simulated s, ${b.redRuns} red-light runs, ${b.dc} draw calls; screenshot shot-traffic.png`);
 }
 
+// The sensor rig (M4.1, #70): both cameras deliver images at up to 10 Hz each while the main view
+// keeps rendering, their depth matches rays cast into the scene, and the car's own body is not in
+// them. Software rendering manages a few frames per second, and the rig captures one camera per
+// frame, so the rate check is relative to the frames actually rendered.
+async function sensorChecks(page) {
+  const read = () => page.evaluate(() => ({ s: JSON.parse(JSON.stringify(window.__app.sensors)), f: window.__app.frameCount, t: performance.now() }));
+  const a = await read();
+  if (!a.s || !a.s.wide || !a.s.narrow) { fail(`sensors: no rig in window.__app.sensors (${JSON.stringify(a.s)})`); return; }
+  // At least 6 s and one new image: on the CI runner's software GPU a single read-back can take
+  // several seconds, so a fixed window can end before any image is in.
+  await page.waitForTimeout(6000);
+  await page.waitForFunction((n) => window.__app.sensors.wide.frame + window.__app.sensors.narrow.frame > n, a.s.wide.frame + a.s.narrow.frame, { timeout: 60000 }).catch(() => {});
+  const b = await read();
+  const secs = (b.t - a.t) / 1000, frames = b.f - a.f;
+  const hz = (k) => (b.s[k].frame - a.s[k].frame) / secs;
+  if (!(frames > 0)) fail('sensors: the main view stopped rendering');
+  const total = hz('wide') + hz('narrow');
+  if (b.s.slow) {
+    // Slow-GPU mode (SLOW in rig.js, below 10 frames/s): a capture starts at most every 2 s, so
+    // the window holds at least one image and no more than one per 2 s (plus the one in flight).
+    const n = total * secs;
+    if (!(n >= 1 && n <= Math.floor(secs / 2) + 1)) fail(`sensors: slow mode at ${(frames / secs).toFixed(1)} frames/s gave ${n.toFixed(0)} captures in ${secs.toFixed(1)} s, expected one every 2 s`);
+    console.log(`sensors: slow-GPU mode (${b.s.frameMs} ms per frame), ${total.toFixed(2)} captures/s`);
+  } else {
+    // The rig starts the next camera only once the previous image is in, so a GPU slower than
+    // the frame loop bounds the rate too: two captures need latency(wide) + latency(narrow).
+    const lat = (b.s.wide.latencyMs + b.s.narrow.latencyMs) / 1000;
+    const cap = Math.min(20, frames / secs, lat > 0 ? 2 / lat : Infinity);
+    if (!(total >= 0.6 * cap)) fail(`sensors: ${total.toFixed(1)} captures/s for ${(frames / secs).toFixed(1)} frames/s and ${lat.toFixed(2)} s of read-back latency per pair`);
+  }
+  if (hz('wide') > 10.5 || hz('narrow') > 10.5) fail(`sensors: over 10 Hz (${hz('wide').toFixed(1)}, ${hz('narrow').toFixed(1)})`);
+  for (const k of ['wide', 'narrow']) {
+    const r = await page.evaluate((k) => window.__app.sensorProbe(k), k);
+    if (!r) { fail(`sensors: ${k} probe got no image (${JSON.stringify(await page.evaluate(() => window.__app.rigCapture && window.__app.rigCapture()))})`); continue; }
+    if (!(r.rays >= 20 && r.within / r.rays >= 0.95 && r.median < 0.1 && r.skyOk === r.sky)) fail(`sensors: ${k} depth against rays ${JSON.stringify(r)}`);
+    console.log(`sensors: ${k} ${b.s[k].width}x${b.s[k].height}, vertical fov ${b.s[k].fov}°, ${hz(k).toFixed(1)} Hz at ${(frames / secs).toFixed(1)} fps; depth vs ${r.rays} rays: ${r.within} within 0.5 m, median ${r.median} m, worst ${r.worst} m; render ${b.s[k].renderMs} ms, read ${b.s[k].readMs} ms, latency ${b.s[k].latencyMs} ms`);
+  }
+  // The car's own body: the bottom rows of the wide camera look at the road a few metres ahead,
+  // never at the bonnet (it would be under 1.5 m away; the road in the bottom row is about 2.6 m).
+  // The limit is the bonnet's, not the road's: a pedestrian, a pole or a queued car can come within
+  // 2 m of the camera (1.98 m was seen in one local run of four).
+  const near = await page.evaluate(() => window.__app.sensorNearest('wide'));
+  if (!(near > 1.5)) fail(`sensors: something ${near} m from the wide camera (the car's own body?)`);
+  const shot = await page.evaluate(() => window.__app.sensorImage('wide'));
+  await writeFile('shot-sensor-wide.png', Buffer.from(shot.split(',')[1], 'base64'));
+  const shotN = await page.evaluate(() => window.__app.sensorImage('narrow'));
+  await writeFile('shot-sensor-narrow.png', Buffer.from(shotN.split(',')[1], 'base64'));
+  console.log(`sensors: nearest depth in the wide image ${near.toFixed(2)} m; screenshots shot-sensor-wide.png, shot-sensor-narrow.png`);
+}
+
 try {
   if (mode === 'run') {
     const { page } = await open(base, 'http');
@@ -206,6 +260,7 @@ try {
     await page.screenshot({ path: 'shot-run.png' });
     console.log('screenshot shot-run.png');
     await carViewChecks(page);
+    await sensorChecks(page);
     await trafficChecks(page);
     await freeCameraChecks(page);
     await page.close();

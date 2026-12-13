@@ -174,7 +174,7 @@ npm run sim            # full city fast-forwarded (lights, 30 cars, parked cars,
                        # run, the expert alone for 10 minutes)
 ```
 
-Hash options: `#w123` seed, `#lanes` lane overlay (also the L key), `#route` planned route overlay, `#lights` signal states on the minimap, `#cars12` number of other cars (default 30, `#cars0` none), `#people20` pedestrians (default 50), `#bench` network and sensor
+Hash options: `#w123` seed, `#lanes` lane overlay (also the L key), `#route` planned route overlay, `#lights` signal states on the minimap, `#cars12` number of other cars (default 30, `#cars0` none), `#people20` pedestrians (default 50), `#nosensors` the car's cameras off, `#syncread` cameras read back synchronously, `#bench` network and sensor
 benchmark, `#fps` 20 s frame-rate run at 1920 × 1080 (`#fps-quick`: 4 s).
 
 Use the dependency versions from `reference/felderito-dron/package.json` to start with.
