@@ -145,6 +145,20 @@ export class SensorRig {
   }
 
   /**
+   * Resolves true once camera `name` has no read-back in flight (false after 5 s). For tests and
+   * measurements; the frame loop never waits.
+   */
+  async settle(name, t0 = performance.now()) {
+    const cam = this.cams[name];
+    while (cam.pending) {
+      if (cam.poll(true)) { this._done(name, t0, this.frames[name].pending.t); break; }
+      if (performance.now() - t0 > 5000) return false;
+      await new Promise((r) => setTimeout(r, 4));
+    }
+    return true;
+  }
+
+  /**
    * Captures camera `name` from where the car stands now and resolves when the image is in (tests
    * and measurements only). WebGL updates a fence only between tasks, so this has to yield rather
    * than spin. Resolves false after 5 s without the image (each wait).
@@ -153,16 +167,9 @@ export class SensorRig {
     const cam = this.cams[name];
     const t0 = performance.now();
     // Each wait (an earlier capture still in flight, then this one) gets its own 5 s.
-    const settle = async (from = performance.now()) => {
-      while (cam.pending && !cam.poll(true)) {
-        this.lastCapture.polls++;
-        if (performance.now() - from > 5000) return false;
-        await new Promise((r) => setTimeout(r, 4));
-      }
-      return true;
-    };
+    const settle = () => this.settle(name);
     // How the last call went, for the browser test's failure message.
-    const why = this.lastCapture = { name, before: 0, began: false, after: 0, pending: false, polls: 0 };
+    const why = this.lastCapture = { name, before: 0, began: false, after: 0, pending: false };
     if (!(await settle())) { why.before = performance.now() - t0; why.pending = cam.pending; return false; }
     why.before = performance.now() - t0;
     this.pose(name, car.x, car.z, car.heading);

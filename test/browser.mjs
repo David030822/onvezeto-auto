@@ -244,6 +244,16 @@ async function sensorChecks(page) {
   const shotN = await page.evaluate(() => window.__app.sensorImage('narrow'));
   await writeFile('shot-sensor-narrow.png', Buffer.from(shotN.split(',')[1], 'base64'));
   console.log(`sensors: nearest depth in the wide image ${near.toFixed(2)} m; screenshots shot-sensor-wide.png, shot-sensor-narrow.png`);
+  // Top-down grid (M4.6, #75): on a straight lane the left edge line lands in column 14 (1.75 m
+  // left of the centre line), within one cell, and the grid is rebuilt as wide images arrive.
+  const g = await page.evaluate(() => window.__app.gridProbe());
+  if (!g) { fail('grid: the wide camera never finished its read-back'); return; }
+  const best = g.paint.indexOf(Math.max(...g.paint));
+  if (!(Math.abs(best - 14) <= 1 && g.paint[best] >= 4)) fail(`grid: paint per column ${g.paint.join(' ')}`);
+  if (!(g.ground[14] >= 10 && g.ground[16] >= 10)) fail(`grid: ground per column ${g.ground.join(' ')}`);
+  const live = await page.evaluate(() => { const x = window.__app.grid(); return { frames: x.frames, ms: x.ms }; });
+  if (!(live.frames > 0)) fail('grid: not rebuilt while driving');
+  console.log(`grid: lane line in column ${best} (expected 14), seen in ${g.paint[best]} of 17 rows (dashed); ${g.ms} ms per frame; ${live.frames} grids built while driving`);
 }
 
 try {

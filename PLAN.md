@@ -48,9 +48,10 @@ stage can be shown on screen and measured. A pixels-to-steering network is a lat
 2. **Perception network** (CNN, ours). Classifies image windows as background, car, pedestrian,
    light red, light yellow or light green. Depth gives each detection a position; a simple
    tracker turns repeated detections into moving objects with a velocity.
-3. **Top-down grid.** The depth points are projected onto an ego-centred grid of about
-   32 × 32 cells of 1 m: road paint colour, height (kerbs, walls, vehicles) and the tracked
-   objects. This is the drone's map painting, centred on the car.
+3. **Top-down grid.** The depth points are projected onto an ego-centred grid of
+   32 × 32 cells of 1 m, 28 m ahead and 4 m behind: road paint, height (kerbs, walls,
+   vehicles), the tracked objects, and whether the ground was seen at all (layout in
+   `src/perception/grid.js`). This is the drone's map painting, centred on the car.
 4. **Driving network** (ours). Input: the grid plus speed, the next turn from navigation
    (left / straight / right), light state and the gap to the vehicle ahead. Output: steering
    angle and target speed.
@@ -207,6 +208,13 @@ GPU). Training and validation patches per class:
   exit criteria are per object within 30 m, measured in #77.
 - **Decided:** one worker per camera. Each camera sends a frame every 100 ms and a worker needs
   about 100 ms on the Mac (140–160 ms here); a busy worker skips the frame instead of queueing it.
+
+### Top-down grid (M4.6, #75)
+
+*Measured* on 2026-12-12: painting one wide frame (256 × 160, every pixel) into the 32 × 32 grid
+takes **0.6 ms** in Node and **3–4 ms** in the container's Chromium (a slower CPU under a
+software GPU), once per wide frame (10 Hz). In the city, on a straight lane of seeds 2026, 1 and 3,
+the left edge line lands in column 14, the expected one, in 6–8 of 17 rows (it is dashed).
 
 ### What that buys
 
