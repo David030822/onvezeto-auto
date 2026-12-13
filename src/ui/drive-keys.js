@@ -1,7 +1,14 @@
 // Driving the car by hand with the keyboard (M2.3), until the expert driver takes over (M2.5):
-// ↑/W throttle, ↓/S brake (and reverse from a standstill), ←/→ or A/D steer. Same key pattern as the free camera and the drone
-// (reference/felderito-dron/src/main.js, 84–112). No allocation per frame.
+// ↑/W throttle, ↓/S brake, ←/→ or A/D steer, and an automatic gearbox's selector (David's
+// feedback after M4): Shift moves it up (R → N → D), Cmd or Ctrl down (D → N → R). Same key
+// pattern as the free camera and the drone (reference/felderito-dron/src/main.js, 84–112).
+// No allocation per frame.
 const KEYS = { up: ['arrowup', 'w'], down: ['arrowdown', 's'], left: ['arrowleft', 'a'], right: ['arrowright', 'd'] };
+
+/** Selector positions from bottom to top. */
+export const GEARS = ['R', 'N', 'D'];
+/** m/s: R and D engage only below this, as a real selector refuses reverse while rolling forwards. */
+export const SHIFT_SPEED = 0.5;
 
 export class DriveKeys {
   constructor({ maxLateral = 7.5, maxSpeed = Infinity } = {}) {
@@ -12,9 +19,37 @@ export class DriveKeys {
     this.maxSpeed = maxSpeed;         // m/s: the throttle key does nothing above this
     this.keys = new Set();
     this.controls = { steer: 0, throttle: 0, brake: 0, reverse: false };
-    window.addEventListener('keydown', (e) => this.keys.add(e.key.toLowerCase()));
-    window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
+    this.gear = 'D';
+    this.active = false;              // set by main.js while the keys drive the car (Shift is the
+                                      // free camera's "faster" key, so it must not shift then)
+    this._shift = 0;                  // selector moves asked for since the last update()
+    window.addEventListener('keydown', (e) => {
+      if (this.active && !e.repeat && e.key === 'Shift') this._shift++;
+      else if (this.active && !e.repeat && (e.key === 'Meta' || e.key === 'Control')) this._shift--;
+      this.keys.add(e.key.toLowerCase());
+    });
+    window.addEventListener('keyup', (e) => {
+      // While Cmd is held, macOS delivers no keyup for other keys: forget them all when it goes
+      // up, or an arrow released meanwhile would stay pressed. Key repeat brings held ones back.
+      if (e.key === 'Meta') this.keys.clear();
+      else this.keys.delete(e.key.toLowerCase());
+    });
     window.addEventListener('blur', () => this.keys.clear());
+  }
+
+  /** Moves the selector `steps` positions up (positive) or down at the given speed (m/s). */
+  shift(steps, speed) {
+    let i = GEARS.indexOf(this.gear);
+    for (; steps > 0 && i < GEARS.length - 1; steps--) {
+      if (GEARS[i + 1] === 'D' && speed < -SHIFT_SPEED) break;   // still rolling backwards
+      i++;
+    }
+    for (; steps < 0 && i > 0; steps++) {
+      if (GEARS[i - 1] === 'R' && speed > SHIFT_SPEED) break;    // still rolling forwards
+      i--;
+    }
+    this.gear = GEARS[i];
+    return this.gear;
   }
 
   held(list) { return this.keys.has(list[0]) || this.keys.has(list[1]); }
@@ -22,19 +57,22 @@ export class DriveKeys {
   /** Controls for the vehicle model at the given speed (m/s) and vehicle parameters. */
   update(speed, params) {
     const c = this.controls;
+    if (this._shift) { this.shift(this._shift, speed); this._shift = 0; }
     const up = this.held(KEYS.up), down = this.held(KEYS.down);
-    // ↓ brakes while rolling forwards and, once stopped, drives backwards (to back out after a
-    // crash, #66); ↑ brakes while rolling backwards.
-    c.reverse = down && !up && speed <= 0.3;
-    if (speed < 0) { c.throttle = down && !up ? 1 : 0; c.brake = up ? 1 : 0; }
-    else if (c.reverse) { c.throttle = 1; c.brake = 0; }
-    else { c.throttle = up && speed < this.maxSpeed ? 1 : 0; c.brake = down ? 1 : 0; }
-    const dir = (this.held(KEYS.right) ? 1 : 0) - (this.held(KEYS.left) ? 1 : 0);
+    // ↑ drives in the selected direction, ↓ brakes. N coasts. A car rolling against the selected
+    // direction (D while it still rolls back after backing out of a crash, #66) is braked by
+    // either key rather than driven.
+    const dir = this.gear === 'D' ? 1 : this.gear === 'R' ? -1 : 0;
+    c.reverse = dir < 0;
+    if (dir === 0) { c.throttle = 0; c.brake = down ? 1 : 0; }
+    else if (dir * speed < 0) { c.throttle = 0; c.brake = up || down ? 1 : 0; }
+    else { c.throttle = up && (dir < 0 || speed < this.maxSpeed) ? 1 : 0; c.brake = down ? 1 : 0; }
+    const turn = (this.held(KEYS.right) ? 1 : 0) - (this.held(KEYS.left) ? 1 : 0);
     // A key is all or nothing, so limit the lock to what keeps v²·tan(δ)/L under maxLateral:
     // full lock while parking, a gentle turn at 40 km/h.
     const v2 = Math.max(speed * speed, 1e-6);
     const limit = Math.min(1, Math.atan((this.maxLateral * params.wheelbase) / v2) / params.maxSteer);
-    c.steer = dir * limit;
+    c.steer = turn * limit;
     return c;
   }
 }

@@ -146,13 +146,74 @@ test('reverse gear: only from a standstill, capped at 15 km/h, steering mirrored
   assert.equal(stopped.speed, 0, 'braking stops it and it does not roll forwards');
 });
 
-test('manual keys: ↓ brakes while moving, reverses from a standstill, ↑ brakes a reversing car', async () => {
-  globalThis.window ??= { addEventListener() {} };
+// Keyboard events for DriveKeys without a browser: the listeners it registers, called by hand.
+async function keyboard() {
+  const on = {};
+  globalThis.window = { addEventListener: (type, fn) => { on[type] = fn; } };
   const { DriveKeys } = await import('../src/ui/drive-keys.js');
   const k = new DriveKeys();
-  k.keys.add('arrowdown');
+  k.active = true;
+  const press = (key, repeat = false) => on.keydown({ key, repeat });
+  const release = (key) => on.keyup({ key });
+  return { k, press, release };
+}
+
+test('manual keys: in D ↑ drives and ↓ brakes, also at a standstill (no reverse without R)', async () => {
+  const { k, press } = await keyboard();
+  assert.equal(k.gear, 'D');
+  press('ArrowDown');
   assert.deepEqual([k.update(8, VEHICLE).brake, k.update(8, VEHICLE).reverse], [1, false]);
-  assert.deepEqual([k.update(0, VEHICLE).throttle, k.update(0, VEHICLE).reverse], [1, true]);
-  k.keys.clear(); k.keys.add('arrowup');
-  assert.deepEqual([k.update(-2, VEHICLE).brake, k.update(-2, VEHICLE).throttle], [1, 0]);
+  assert.deepEqual([k.update(0, VEHICLE).throttle, k.update(0, VEHICLE).brake, k.update(0, VEHICLE).reverse], [0, 1, false]);
+  k.keys.clear(); press('ArrowUp');
+  assert.deepEqual([k.update(5, VEHICLE).throttle, k.update(5, VEHICLE).brake], [1, 0]);
+  // Still rolling backwards in D: ↑ brakes instead of driving the car backwards faster.
+  assert.deepEqual([k.update(-2, VEHICLE).throttle, k.update(-2, VEHICLE).brake], [0, 1]);
+});
+
+test('gear selector: Shift up and Cmd or Ctrl down through R, N, D; R and D only near a standstill', async () => {
+  const { k, press, release } = await keyboard();
+  press('Meta'); release('Meta'); k.update(0, VEHICLE);
+  assert.equal(k.gear, 'N');
+  press('Control'); k.update(0, VEHICLE);
+  assert.equal(k.gear, 'R');
+  press('Control'); k.update(0, VEHICLE);
+  assert.equal(k.gear, 'R', 'R is the bottom');
+  press('Shift'); press('Shift', true); k.update(0, VEHICLE);
+  assert.equal(k.gear, 'N', 'a held key repeats without shifting again');
+  press('Shift'); k.update(0, VEHICLE);
+  assert.equal(k.gear, 'D');
+  press('Shift'); k.update(0, VEHICLE);
+  assert.equal(k.gear, 'D', 'D is the top');
+  // At 50 km/h, two moves down end in N: R is refused while rolling forwards.
+  press('Meta'); press('Meta'); k.update(50 / 3.6, VEHICLE);
+  assert.equal(k.gear, 'N');
+  // N coasts: ↑ does nothing, ↓ brakes.
+  press('ArrowUp');
+  assert.deepEqual([k.update(10, VEHICLE).throttle, k.update(10, VEHICLE).brake], [0, 0]);
+  // Rolling back at 3 m/s, D is refused too.
+  press('Shift'); k.update(-3, VEHICLE);
+  assert.equal(k.gear, 'N');
+  // Shift is the free camera's "faster" key: no shifting while the keys do not drive the car.
+  k.active = false; press('Shift'); k.active = true; k.update(0, VEHICLE);
+  assert.equal(k.gear, 'N');
+  // macOS sends no keyup for keys released while Cmd is held: Cmd's keyup forgets them all.
+  press('ArrowLeft'); press('Meta'); release('Meta');
+  assert.equal(k.keys.size, 0);
+});
+
+test('backing out after a crash: R, then ↑ drives backwards up to 15 km/h, ↓ stops, D drives on', async () => {
+  const { k, press, release } = await keyboard();
+  const car = new Vehicle({ heading: 0 });
+  press('Meta'); press('Meta');
+  press('ArrowUp');
+  for (let i = 0; i < 300; i++) car.step(k.update(car.speed, VEHICLE));
+  assert.equal(k.gear, 'R');
+  assert.ok(car.x < -5 && Math.abs(car.speed * 3.6 + 15) < 0.01, `backed out to x ${car.x.toFixed(1)} at ${(car.speed * 3.6).toFixed(1)} km/h`);
+  release('ArrowUp'); press('ArrowDown');
+  for (let i = 0; i < 120; i++) car.step(k.update(car.speed, VEHICLE));
+  assert.ok(car.speed === 0, 'braked to a standstill');
+  release('ArrowDown'); press('Shift'); press('Shift'); press('ArrowUp');
+  for (let i = 0; i < 60; i++) car.step(k.update(car.speed, VEHICLE));
+  assert.equal(k.gear, 'D');
+  assert.ok(car.speed > 3, `forwards again at ${(car.speed * 3.6).toFixed(1)} km/h`);
 });
