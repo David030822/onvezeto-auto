@@ -128,6 +128,8 @@ async function carViewChecks(page) {
   await page.keyboard.press('c');
   r = await read();
   if (r.view !== 'chase') fail(`car views: C from free gave ${r.view}, expected chase`);
+  // The AI panel starts closed and off screen (it once covered the view, empty, until I was pressed).
+  if (!(await page.evaluate(() => getComputedStyle(document.getElementById('ai-panel')).display === 'none'))) fail('ai panel: displayed before I was pressed');
 
   // Since M3.6 the expert waits for lights and traffic, and a slow software renderer runs few
   // simulation steps per second, so give it up to a minute more to get going.
@@ -377,6 +379,9 @@ try {
         if (!(arrived > 0 && drawn >= Math.min(0.8 * arrived, arrived - 1))) fail(`ai panel: ${drawn} redraws for ${arrived} camera frames`);
         await trPage.keyboard.press('i');
         if (!(await trPage.evaluate(() => document.getElementById('ai-panel').hidden))) fail('ai panel: I did not close it');
+        // Closed means not on screen: the panel's display: flex once overrode the hidden attribute,
+        // and an empty, never-drawn panel stood over the view (David saw black camera images).
+        if (!(await trPage.evaluate(() => getComputedStyle(document.getElementById('ai-panel')).display === 'none'))) fail('ai panel: closed but still displayed');
         console.log(`ai panel: ${drawn} redraws for ${arrived} camera frames in ${((a1.now - a0.now) / 1000).toFixed(1)} s, ${a1.ms} ms per redraw; ${a1.hud.boxes} boxes over the view; ${a1.fps} fps and ${a1.dc} draw calls with the panel open (SwiftShader); screenshot shot-ai.png`);
       }
       if (live) console.log(`train-quick: ${rep.views} views, ${rep.epochs} epochs in ${rep.seconds} s; validation accuracy ${r1.accuracy}% then ${r2.accuracy}% on ${r2.samples} samples; page at ${rep.mainFpsWhileTraining} frames/s while training; detection ${live.wide.ms} ms (wide) and ${live.narrow.ms} ms (narrow) per frame, ${live.wide.dropped + live.narrow.dropped} frames dropped`);

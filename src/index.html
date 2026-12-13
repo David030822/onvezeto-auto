@@ -63,6 +63,7 @@
   #load-bar { height: 100%; width: 0; background: var(--accent); transition: width 0.2s; }
   #bench { inset: 16px; margin: auto; width: min(760px, calc(100vw - 32px)); height: fit-content; max-height: calc(100vh - 32px); overflow: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; z-index: 2; }
   #bench[hidden] { display: none; }
+  #ai-panel[hidden] { display: none; }   /* its display: flex would otherwise override hidden */
   #bench .lead { color: var(--muted); font-size: 13px; }
   #bench table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
   #bench th, #bench td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: right; }

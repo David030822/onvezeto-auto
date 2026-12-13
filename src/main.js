@@ -389,6 +389,11 @@ function setAiPanel(open) {
   if (!aiView) return;
   state.aiPanel.open = open;
   $('ai-panel').hidden = !open;
+  // Show the latest images at once instead of an empty panel until the next capture arrives.
+  if (open && rig) {
+    for (const name of rig.names) if (rig.frames[name].frame > 0) aiView.drawCamera(name);
+    if (rig.frames.wide && rig.frames.wide.frame > 0) aiView.drawGrid(grid.data);
+  }
   $('ai-note').textContent = runner && runner.ready ? 'Keretek: a felismerő háló találatai. Felülnézet: út (szürke), festés (fehér), magasság (narancs), követett tárgyak (piros), az autó (kék).'
     : 'A felismerő háló még nincs betanítva: írd a cím végére, hogy #train. A képek és a felülnézet így is élnek.';
 }
