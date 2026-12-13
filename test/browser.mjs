@@ -163,12 +163,13 @@ async function trafficChecks(page) {
   if (!(a.cars === 30)) fail(`traffic: ${a.cars} cars, expected 30`);
   const parked = await page.evaluate(() => window.__app.city.parkedCars);
   if (!(parked === 60)) fail(`parking: ${parked} parked cars, expected 60`);
-  // At least 4 s and 10 drawn frames: the CI runner's software GPU can spend seconds on single
-  // frames (more so right after the sensor checks), and traffic only moves when a frame runs.
+  // Wait for the cars to cover 10 m rather than for a fixed time: the CI runner's software GPU
+  // can spend seconds on single frames (more so right after the sensor checks), the simulation
+  // advances at most 0.1 s per frame, and the stats are refreshed once a second.
   await page.waitForTimeout(4000);
-  await page.waitForFunction((f) => window.__app.frameCount >= f + 10, a.f, { timeout: 60000 });
+  await page.waitForFunction((d) => window.__app.traffic.distance > d + 10, a.distance, { timeout: 60000 }).catch(() => {});
   const b = await read();
-  if (!(b.distance > a.distance + 10)) fail(`traffic: cars covered only ${(b.distance - a.distance).toFixed(1)} m`);
+  if (!(b.distance > a.distance + 10)) fail(`traffic: cars covered only ${(b.distance - a.distance).toFixed(1)} m in ${(b.t - a.t).toFixed(2)} simulated s and ${b.f - a.f} frames`);
   if (b.redRuns !== 0) fail(`traffic: ${b.redRuns} red-light runs`);
   // A view along a busy street: from above the ego car, looking ahead.
   await page.evaluate(() => { const c = window.__app.car; window.__app.view([c.x - Math.cos(c.heading) * 40, 30, c.z - Math.sin(c.heading) * 40], [c.x + Math.cos(c.heading) * 30, 0, c.z + Math.sin(c.heading) * 30]); });
