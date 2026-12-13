@@ -204,13 +204,20 @@ async function sensorChecks(page) {
   const b = await read();
   const secs = (b.t - a.t) / 1000, frames = b.f - a.f;
   const hz = (k) => (b.s[k].frame - a.s[k].frame) / secs;
-  // The rig starts the next camera only once its previous image is in, so a GPU slower than the
-  // frame loop bounds the rate too: on the GitHub runner's software GPU a read-back takes 0.5–4 s
-  // (latencyMs), and two captures then need latency(wide) + latency(narrow).
-  const lat = (b.s.wide.latencyMs + b.s.narrow.latencyMs) / 1000;
-  const total = hz('wide') + hz('narrow'), cap = Math.min(20, frames / secs, lat > 0 ? 2 / lat : Infinity);
   if (!(frames > 0)) fail('sensors: the main view stopped rendering');
-  if (!(total >= 0.6 * cap)) fail(`sensors: ${total.toFixed(1)} captures/s for ${(frames / secs).toFixed(1)} frames/s and ${lat.toFixed(2)} s of read-back latency per pair`);
+  const total = hz('wide') + hz('narrow');
+  if (b.s.slow) {
+    // Slow-GPU mode (SLOW in rig.js, below 10 frames/s): a capture at most every 2 s, so between
+    // 0.1 and 0.55 captures/s over the 6 s window.
+    if (!(total >= 0.1 && total <= 0.55)) fail(`sensors: slow mode at ${(frames / secs).toFixed(1)} frames/s gave ${total.toFixed(2)} captures/s, expected one every 2 s`);
+    console.log(`sensors: slow-GPU mode (${b.s.frameMs} ms per frame), ${total.toFixed(2)} captures/s`);
+  } else {
+    // The rig starts the next camera only once the previous image is in, so a GPU slower than
+    // the frame loop bounds the rate too: two captures need latency(wide) + latency(narrow).
+    const lat = (b.s.wide.latencyMs + b.s.narrow.latencyMs) / 1000;
+    const cap = Math.min(20, frames / secs, lat > 0 ? 2 / lat : Infinity);
+    if (!(total >= 0.6 * cap)) fail(`sensors: ${total.toFixed(1)} captures/s for ${(frames / secs).toFixed(1)} frames/s and ${lat.toFixed(2)} s of read-back latency per pair`);
+  }
   if (hz('wide') > 10.5 || hz('narrow') > 10.5) fail(`sensors: over 10 Hz (${hz('wide').toFixed(1)}, ${hz('narrow').toFixed(1)})`);
   for (const k of ['wide', 'narrow']) {
     const r = await page.evaluate((k) => window.__app.sensorProbe(k), k);
