@@ -1,9 +1,24 @@
-# Runs the Node unit tests (including the import-boundary test) and the headless browser test
-# on every push and pull request.
+# Runs the Node unit tests (including the import-boundary test) and the headless browser test.
+#
+# The repository is private, so every minute counts against the free plan's monthly Actions
+# quota. The browser test takes about 12 minutes on a runner without a GPU, so it runs only
+# where it guards main: on pull requests into main, and on demand (Actions tab, "Run workflow").
+# Stacked pull requests whose base is another branch get the unit tests only; they run the
+# browser test once their base merges and they retarget to main.
 name: test
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same pull request or branch cancels the run it supersedes.
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
+  unit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -13,5 +28,16 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+
+  browser:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
