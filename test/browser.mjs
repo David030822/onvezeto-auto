@@ -441,6 +441,22 @@ try {
       await dvPage.close();
     }
 
+    // #dagger-quick (M5.4, #93): in traffic, a score, a DAgger drive that records the expert's
+    // labels for the network's own states, retraining on both sets, and a second score.
+    {
+      const { page: dgPage, app: dgApp } = await open(`${base}#dagger-quick`, 'dagger-quick');
+      const d = dgApp && dgApp.dagger;
+      if (!d) fail('dagger-quick: no result');
+      else {
+        const t0 = d.trainingBefore, t1 = d.trainingAfter;
+        if (!(d.collect.samples === 200 && t1.trainSamples + t1.validationSamples === t0.trainSamples + t0.validationSamples + 200)) fail(`dagger-quick: sets ${JSON.stringify({ c: d.collect.samples, t0, t1 })}`);
+        if (!(d.before.answers > 100 && d.after.answers > 100 && d.before.cars === 30)) fail(`dagger-quick: drives ${JSON.stringify({ b: d.before, a: d.after })}`);
+        console.log(`dagger-quick: ${d.collect.samples} states labelled in ${d.collect.simulatedSeconds} simulated s (${d.collect.rescues} rescues); ` +
+          `retrained on ${t1.trainSamples} + ${t1.validationSamples}; 15 s scores: rescues ${d.before.rescues} → ${d.after.rescues}, lateral ${d.before.lateral.mean} → ${d.after.lateral.mean} m`);
+      }
+      await dgPage.close();
+    }
+
     // #train-quick (M4.4, #73): collection, two training rounds in a worker while the page keeps
     // drawing, then detection running in one worker per camera.
     const { page: trPage, app: trApp } = await open(`${base}#train-quick`, 'train-quick');

@@ -354,6 +354,22 @@ demonstrations, validation (whole 20 s stretches held out) steering error 0.056 
 simulated s: 1.65 km at 33 km/h through 16 junctions, 4 rescues (one per 411 m, all in turns: 3
 left, 1 right), 0 collisions, lateral error mean 0.28 m, 95th percentile 0.92 m; against the
 expert, steering 0.124 and target speed 1.6 m/s apart. DAgger (M5.4) is next for the turns.
+(Those 180 s began on the demonstrations' own first trip; from M5.4 on, scored drives use trips of
+their own.)
+M5.4 (#93), `#dagger` with 30 cars and 50 pedestrians, no perception (so no light state and no lead
+gap: the grid's height channel is all the network sees of other cars), 2026-12-13 in the container.
+180 simulated s scored before and after one round (2,000 states labelled while the network drove,
+about 500 s), on trips the demonstrations did not drive:
+
+| Seed | Rescues | Collisions | Red lights | Lateral error, mean | Distance |
+|---|---|---|---|---|---|
+| 2026 | 5 → 7 | 2 → 0 | 5 → 2 | 0.25 → 0.18 m | 1.11 → 1.08 km |
+| 1 | 43 → 4 | 0 → 2 | 0 → 3 | (did not move) → 0.32 m | 0.00 → 1.40 km |
+| 2 | 6 → 12 | 11 → 2 | 2 → 2 | 0.33 → 0.31 m | 1.33 → 1.12 km |
+| All | 54 → 23 | 13 → 4 | 7 → 7 | | 2.44 → 3.60 km |
+
+On seed 1 the network trained on demonstrations alone never pulled away from standing (in traffic
+the expert stands a lot, and standing predicts standing); the round's own states taught it to.
 
 **M6 — Manual driving with the guardian.** Keyboard and gamepad control. The driving network runs
 in shadow mode next to the human; the safety layer brakes for obstacles and red lights and

@@ -111,3 +111,19 @@ test('training on a recorded set lowers the loss and beats a constant guess on h
   assert.ok(after.steerMae < constSteer * 0.7, 'steering beats a constant guess');
   assert.ok(after.speedMae < constSpeed * 0.7, 'speed beats a constant guess');
 });
+
+test('mergeDemos keeps both sets and their stretches apart for the split', async () => {
+  const { mergeDemos } = await import('../src/train/driving.js');
+  const mk = (n, t0, v) => ({ count: n, inputSize: 3, pushes: 1, inputs: new Float32Array(n * 3).fill(v), labels: new Float32Array(n * 2).fill(v),
+    perturbed: new Uint8Array(n), times: Float32Array.from({ length: n }, (_, i) => t0 + (i + 1) * 0.25) });
+  const a = mk(400, 0, 1), b = mk(500, 0, 2);
+  const m = mergeDemos(a, b);
+  assert.equal(m.count, 900);
+  assert.equal(m.inputs[399 * 3], 1); assert.equal(m.inputs[400 * 3], 2);
+  assert.equal(m.labels[899 * 2 + 1], 2);
+  assert.ok(m.times[400] > m.times[399], 'the second set comes after the first');
+  const { train, val } = splitByStretch(m.times);
+  const heldA = val.filter((i) => i < 400).length, heldB = val.filter((i) => i >= 400).length;
+  assert.ok(heldA > 0 && heldB > 0, `both sets have held-out stretches (${heldA}, ${heldB})`);
+  assert.equal(train.length + val.length, 900);
+});
