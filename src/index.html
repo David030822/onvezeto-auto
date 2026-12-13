@@ -43,6 +43,16 @@
   #minimap { width: min(220px, 42vw); height: min(220px, 42vw); display: block; border-radius: 3px; background: #0a1016; }
   #map-panel p { color: var(--muted); font-size: 12px; }
 
+  #ai-panel { top: 16px; right: 16px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; max-width: calc(100vw - 350px); }
+  #ai-panel .ai-grid { display: grid; grid-template-columns: auto auto; gap: 8px 10px; align-items: start; }
+  #ai-panel figure { margin: 0; display: flex; flex-direction: column; gap: 3px; }
+  #ai-panel canvas { display: block; image-rendering: pixelated; border-radius: 2px; background: #0a1016; }
+  #ai-wide, #ai-depth { width: 256px; height: 160px; }
+  #ai-narrow { width: 192px; height: 120px; }
+  #ai-grid { width: 128px; height: 128px; }
+  #ai-panel figcaption, #ai-panel p { color: var(--muted); font-size: 12px; }
+  #ai-panel .legend span { white-space: nowrap; margin-right: 8px; }
+
   #hint { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 7px 12px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 
   #loading { position: fixed; inset: 0; background: var(--panel-solid); display: flex; align-items: center; justify-content: center; padding: 16px; }
@@ -91,6 +101,18 @@
 </section>
 
 <p class="panel" id="hint">Az autó magát vezeti · M: kézi vezetés · C: nézet · L: sávok · másik város: #w123</p>
+
+<section class="panel" id="ai-panel" aria-label="Amit a mesterséges intelligencia lát" hidden>
+  <h2>Amit a mesterséges intelligencia lát</h2>
+  <div class="ai-grid">
+    <figure><canvas id="ai-wide"></canvas><figcaption>Széles kamera</figcaption></figure>
+    <figure><canvas id="ai-depth"></canvas><figcaption>Mélység (közel: világos)</figcaption></figure>
+    <figure><canvas id="ai-narrow"></canvas><figcaption>Lámpakamera</figcaption></figure>
+    <figure><canvas id="ai-grid"></canvas><figcaption>Felülnézet, 32 × 32 m</figcaption></figure>
+  </div>
+  <p class="legend"><span style="color:#4fc3f7">■ autó</span><span style="color:#ffb74d">■ gyalogos</span><span style="color:#ff5252">■ piros</span><span style="color:#ffd740">■ sárga</span><span style="color:#69f0ae">■ zöld</span></p>
+  <p id="ai-note"></p>
+</section>
 
 <section class="panel" id="map-panel" aria-label="Térkép">
   <h2>Térkép</h2>

@@ -38,6 +38,8 @@ import { perceptionNet } from './perception/net.js';
 import perceptionWorkerCode from 'worker:./perception/worker.js';
 import { Tracker } from './perception/tracker.js';
 import { EgoGrid, GRID, CH } from './perception/grid.js';
+import { AiView } from './ui/ai-view.js';
+import { Hud } from './ui/hud.js';
 import { mulberry32 } from './noise.js';
 import { CLASSES } from './perception/classes.js';
 
@@ -52,7 +54,8 @@ const PEOPLE = Number((hash.match(/people(\d+)/) || [])[1] ?? 50);  // pedestria
 const SENSORS = !/nosensors/.test(hash);                // the car's cameras (M4.1); #nosensors turns them off
 const TRAIN = /train/.test(hash);                       // collect, train the perception network, then drive (M4.4)
 const DATASET_RUN = /dataset/.test(hash);               // collect the perception dataset and report it (M4.3)
-const SYNC_READ = /syncread/.test(hash);                // read the cameras back synchronously, to compare
+const SYNC_READ = /syncread/.test(hash);
+const AI_PANEL = /(^#|[#-])ai($|-)/.test(hash);           // open the "what the AI sees" panel at start (M4.7; also the I key)
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
@@ -121,9 +124,9 @@ let last = performance.now(), frames = 0, fpsT = last, mapT = 0, mainCalls = 0, 
 const VIEWS = ['chase', 'cockpit', 'free'];
 const VIEW_NAMES = { chase: 'követő', cockpit: 'vezetőülés', free: 'szabad' };
 const HINTS = {
-  expert: 'Az autó magát vezeti · M: kézi vezetés · C: nézet · L: sávok · másik város: #w123',
-  manual: '↑/W: gáz · ↓/S: fék, állva tolatás · ←/→ vagy A/D: kormány · M: önvezetés · C: nézet · L: sávok · másik város: #w123',
-  free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · L: sávok',
+  expert: 'Az autó magát vezeti · M: kézi vezetés · C: nézet · I: MI nézet · L: sávok · másik város: #w123',
+  manual: '↑/W: gáz · ↓/S: fék, állva tolatás · ←/→ vagy A/D: kormány · M: önvezetés · C: nézet · I: MI nézet · L: sávok · másik város: #w123',
+  free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · I: MI nézet · L: sávok',
 };
 function setView(mode) {
   state.viewMode = mode;
@@ -151,6 +154,7 @@ state.eye = camera.position;                                // where the active 
 freecam.onKey = (k) => {
   if (k === 'l' && world && world.laneOverlay) world.laneOverlay.visible = !world.laneOverlay.visible;
   if (k === 'c' && state.phase === 'run') setView(VIEWS[(VIEWS.indexOf(state.viewMode) + 1) % VIEWS.length]);
+  if (k === 'i' && state.phase === 'run') setAiPanel(!state.aiPanel.open);
   if (k === 'm' && state.phase === 'run') setDriver(state.driver === 'expert' ? 'manual' : 'expert');
 };
 
@@ -230,6 +234,17 @@ function loop(now) {
       if (runner) grid.paintTracks(tracker.confirmed(now / 1000, confirmedNow), vehicle);
       gridFrames++;
     }
+    if (arrived && state.aiPanel.open) {
+      aiView.drawCamera(arrived);
+      if (arrived === 'wide') aiView.drawGrid(grid.data);
+      state.aiPanel.updates = aiView.updates;
+      state.aiPanel.ms = +aiView.ms.toFixed(2);
+    }
+  }
+  // Boxes over the main view (M4.7) for the tracked objects, where they are predicted to be now.
+  if (runner && runner.ready) {
+    hud.draw(tracker.confirmed(now / 1000, confirmedNow));
+    state.hud.boxes = hud.boxes;
   }
   if (now - mapT > CONFIG.minimapInterval) {
     mapT = now;
@@ -293,6 +308,7 @@ async function start() {
   if (DATASET_RUN) { await runDataset(); return; }
   if (TRAIN && rig) await runTraining();
   setView('chase');
+  if (AI_PANEL) setAiPanel(true);
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
   $('loading').hidden = true;
@@ -355,6 +371,17 @@ let runner = null;
 // the grid is what the driving network will see in M5.
 const tracker = new Tracker(), grid = new EgoGrid(), confirmedNow = [];
 let gridFrames = 0;
+let aiView = null;
+const hud = new Hud($('hud'), camera);
+state.hud = { boxes: 0 };
+state.aiPanel = { open: false, updates: 0 };
+function setAiPanel(open) {
+  if (!aiView) return;
+  state.aiPanel.open = open;
+  $('ai-panel').hidden = !open;
+  $('ai-note').textContent = runner && runner.ready ? 'Keretek: a felismerő háló találatai. Felülnézet: út (szürke), festés (fehér), magasság (narancs), követett tárgyak (piros), az autó (kék).'
+    : 'A felismerő háló még nincs betanítva: írd a cím végére, hogy #train. A képek és a felülnézet így is élnek.';
+}
 state.grid = () => ({ size: GRID.size, channels: GRID.channels, frames: gridFrames, ms: +grid.ms.toFixed(2), data: Array.from(grid.data) });
 async function runTraining() {
   state.phase = 'collect';
@@ -383,7 +410,10 @@ async function runTraining() {
   const { weights, report } = await trainPerception(ctx, runner, { seed, views, epochs, net });
   if (ticking) { ticking = false; tickMs += performance.now() - tickStart; }
   report.mainFpsWhileTraining = +((ticks * 1000) / Math.max(1, tickMs)).toFixed(1);
-  runner.onDetections = (name, hits, lane) => tracker.update(hits, lane.pose.t);
+  runner.onDetections = (name, hits, lane) => {
+    tracker.update(hits, lane.pose.t);
+    if (state.aiPanel.open) aiView.drawHits(name, hits);
+  };
   await runner.load(weights);
   state.perception = { report: summarise(report), live: {} };
   state.phase = 'world';
@@ -448,6 +478,7 @@ function placeSensors() {
   }
   state.sensorProbe = sensorProbe;
   state.gridProbe = gridProbe;
+  aiView = new AiView({ wide: $('ai-wide'), depth: $('ai-depth'), narrow: $('ai-narrow'), grid: $('ai-grid') }, rig.cams);
   state.rigCapture = () => rig.lastCapture;
   state.sensorImage = sensorImage;
   state.sensorNearest = (name = 'wide') => rig.cams[name].depth.reduce((m, d) => Math.min(m, d), Infinity);
