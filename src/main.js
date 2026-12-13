@@ -49,6 +49,7 @@ import { DrivingRunner } from './driving/runner.js';
 import drivingWorkerCode from 'worker:./driving/worker.js';
 import { splitByStretch, packDriving, mergeDemos, DRIVING_TRAINING, DAGGER } from './train/driving.js';
 import { SPEED_SCALE } from './driving/net.js';
+import { SafetyLayer, ObstacleGrid } from './safety/safety.js';
 import { mulberry32 } from './noise.js';
 import { CLASSES } from './perception/classes.js';
 
@@ -67,6 +68,7 @@ const DAGGER_RUN = /dagger/.test(hash);
 const CARS = Number((hash.match(/cars(\d+)/) || [])[1] ?? (DRIVE_RUN ? 0 : 30));   // other cars (M3.2), #cars0 for none
 const PEOPLE = Number((hash.match(/people(\d+)/) || [])[1] ?? (DRIVE_RUN ? 0 : 50));  // pedestrians (M3.4), #people0 for none
 const SENSORS = !/nosensors/.test(hash);                // the car's cameras (M4.1); #nosensors turns them off
+const SAFETY_ON = !/nosafety/.test(hash);               // the safety layer under the driving network (M5.5); #nosafety for the comparison
 const SCORE = /perception/.test(hash);                  // the M4 exit run: train, then score perception while driving (#77)
 const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-dump.mjs, tools/perception-lab.mjs)
 const TRAIN = /train/.test(hash) || (SCORE && !DUMP);                       // collect, train the perception network, then drive (M4.4)
@@ -264,6 +266,10 @@ function setDriver(mode) {
   driveKeys.gear = 'D';                                    // taking over, the car is in drive
   if (mode === 'expert' || mode === 'net') replanExpert();
   if (mode === 'net') { netPid.reset(); netStall = 0; }
+  safetyReady = false;                                     // until the next wide image
+  const shown = mode === 'net' && SAFETY_ON;
+  $('ai-safety').hidden = !shown;
+  if (shown) $('ai-safety').textContent = 'Biztonsági réteg: vár a következő képre';
   if (traffic) traffic.setEgoDriven(mode === 'expert');
   $('st-driver').textContent = DRIVER_NAMES[mode];
   setView(state.viewMode);                                 // refreshes the hint line
@@ -302,8 +308,46 @@ function netControls() {
   }
   const a = driving.action;
   netCtl.steer = a.steer;
-  netPid.update(a.speed, vehicle.speed, STEP, netCtl);
+  if (!SAFETY_ON || !safetyReady) { netPid.update(a.speed, vehicle.speed, STEP, netCtl); return netCtl; }
+  // The safety layer (M5.5, #94) checks every step, against the obstacles of the newest wide
+  // image and the newest tracks, along the arc of the wheels' present angle (the network's answers
+  // jitter by a few degrees, which over 20 m would swing the band into the kerbside posts). It caps
+  // the target the PID follows, then overrides throttle and brake when the car is still above the cap.
+  const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
+    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight) });
+  netPid.update(safety.limit(a.speed), vehicle.speed, STEP, netCtl);
+  const acted = safety.apply(netCtl, vehicle.speed, VEHICLE.brakeDecel);
+  noteSafety(acted, out);
   return netCtl;
+}
+// Safety interventions, counted and logged once per episode: an episode starts when the layer
+// first overrides the controls and ends after SAFETY_QUIET s without an override.
+const safety = new SafetyLayer(CAR), safetyGrid = new ObstacleGrid(), safetyLight = { cls: 0, distance: Infinity };
+const SAFETY_QUIET = 1;
+let safetyTracks = [], safetyReady = false, safetyQuiet = Infinity;
+state.safetyLayer = safety; state.safetyGrid = safetyGrid;
+state.safety = { on: SAFETY_ON, interventions: 0, steps: 0, brakeSteps: 0, causes: { obstacle: 0, car: 0, pedestrian: 0, red: 0 }, gridMs: 0 };
+function noteSafety(acted, out) {
+  if (!acted) { safetyQuiet += STEP; return; }
+  const st = state.safety;
+  st.steps++;
+  if (out.brake) st.brakeSteps++;
+  if (safetyQuiet >= SAFETY_QUIET) {
+    st.interventions++;
+    if (out.cause) st.causes[out.cause]++;
+    const r2 = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
+    events.add('safety', simClock, ['ego'], vehicle.x, vehicle.z,
+      { cause: out.cause, ttc: r2(out.ttc), cap: r2(out.cap), distance: r2(out.distance), speed: r2(vehicle.speed), brake: out.brake });
+  }
+  safetyQuiet = 0;
+}
+/** A new wide image: the safety layer's obstacles and tracks from it, around the car as it is now. */
+function paintSafety(tracks) {
+  if (!SAFETY_ON) return;
+  safetyGrid.paintFrame(rig.cams.wide, vehicle);
+  state.safety.gridMs = +safetyGrid.ms.toFixed(2);
+  safetyTracks = tracks;
+  safetyReady = true;
 }
 function replanExpert() {
   const near = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
@@ -345,12 +389,16 @@ function loop(now) {
       if (runner) grid.paintTracks(tracker.confirmed(now / 1000, confirmedNow), vehicle);
       gridFrames++;
       if (state.driver === 'net' && driving) {
+        paintSafety(runner ? confirmedNow : NO_TRACKS);
         if (driving.submit((buf) => driveInputs(buf, grid.data, runner ? confirmedNow : NO_TRACKS, vehicle))) state.driveLive.actions++;
       }
     }
     if (arrived && state.aiPanel.open) {
       aiView.drawCamera(arrived);
-      if (arrived === 'wide') aiView.drawGrid(grid.data);
+      if (arrived === 'wide') {
+        aiView.drawGrid(grid.data);
+        if (state.driver === 'net' && SAFETY_ON && safetyReady) aiView.drawSafety(safety);
+      }
       state.aiPanel.updates = aiView.updates;
       state.aiPanel.ms = +aiView.ms.toFixed(2);
     }
@@ -508,8 +556,9 @@ function setAiPanel(open) {
     for (const name of rig.names) if (rig.frames[name].frame > 0) aiView.drawCamera(name);
     if (rig.frames.wide && rig.frames.wide.frame > 0) aiView.drawGrid(grid.data);
   }
-  $('ai-note').textContent = runner && runner.ready ? 'Keretek: a felismerő háló találatai. Felülnézet: út (szürke), festés (fehér), magasság (narancs), követett tárgyak (piros), az autó (kék).'
-    : 'A felismerő háló még nincs betanítva: írd a cím végére, hogy #train. A képek és a felülnézet így is élnek.';
+  $('ai-note').textContent = (runner && runner.ready ? 'Keretek: a felismerő háló találatai. Felülnézet: út (szürke), festés (fehér), magasság (narancs), követett tárgyak (piros), az autó (kék).'
+    : 'A felismerő háló még nincs betanítva: írd a cím végére, hogy #train. A képek és a felülnézet így is élnek.')
+    + (SAFETY_ON && state.driver === 'net' ? ' A felülnézeten a sáv a biztonsági réteg által figyelt út (zöld: szabad, sárga: lassít, piros: fékez).' : '');
 }
 state.grid = () => ({ size: GRID.size, channels: GRID.channels, frames: gridFrames, ms: +grid.ms.toFixed(2), data: Array.from(grid.data) });
 async function runTraining() {
@@ -748,6 +797,7 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
   setDriver('net');
   state.driveLive.rescues = 0;
   const startClock = simClock, startDistance = vehicle.distance, crashesBefore = events.counts.collision;
+  const sBefore = { ...state.safety, causes: { ...state.safety.causes } };
   const redBefore = traffic ? traffic.ego.redRuns : 0, recCtx = { traffic, push: egoPush, car: vehicle, expert };
   let steps = 0, latSum = 0, latMax = 0, latOver = 0, answers = 0, steerErr = 0, speedErr = 0, ms = 0, traced = 0;
   let junctions = 0;
@@ -770,6 +820,7 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
     g.clear();
     g.paintFrame(rig.cams.wide, vehicle);
     g.paintTracks(tracks, vehicle);
+    paintSafety(tracks);
     const tc = performance.now();
     const a = await driving.actNow((buf) => driveInputs(buf, g.data, tracks, pose));
     ms += performance.now() - tc;
@@ -812,9 +863,20 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
     actMs: +(ms / Math.max(1, answers)).toFixed(2), collisions: events.counts.collision - crashesBefore,
     redRuns: traffic ? traffic.ego.redRuns - redBefore : null, simulatedSeconds: +(simClock - startClock).toFixed(1),
     perception: !!runner, cars: CARS, people: PEOPLE,
+    safety: safetyReport(sBefore),
   };
   progress('Kész', `${state.drive.km} km, ${state.drive.rescues} mentés`, 1);
   if (was === 'run') state.phase = 'run';
+}
+// What the safety layer did since `before` (a copy of state.safety): episodes, the steps it
+// overrode the controls in, full-brake steps, and episodes by cause.
+function safetyReport(before) {
+  const st = state.safety;
+  if (!st.on) return { on: false };
+  const causes = {};
+  for (const k in st.causes) causes[k] = st.causes[k] - before.causes[k];
+  return { on: true, interventions: st.interventions - before.interventions, overrideSeconds: +((st.steps - before.steps) * STEP).toFixed(1),
+    brakeSeconds: +((st.brakeSteps - before.brakeSteps) * STEP).toFixed(2), causes, gridMs: st.gridMs };
 }
 // The speed label the demonstrations use (demos.js): in traffic where the expert's IDM acceleration
 // takes it in 1 s, otherwise its speed profile.
@@ -908,7 +970,7 @@ function placeSensors() {
   }
   state.sensorProbe = sensorProbe;
   state.gridProbe = gridProbe;
-  aiView = new AiView({ wide: $('ai-wide'), depth: $('ai-depth'), narrow: $('ai-narrow'), grid: $('ai-grid') }, rig.cams);
+  aiView = new AiView({ wide: $('ai-wide'), depth: $('ai-depth'), narrow: $('ai-narrow'), grid: $('ai-grid'), safety: $('ai-safety') }, rig.cams);
   state.rigCapture = () => rig.lastCapture;
   state.sensorImage = sensorImage;
   state.sensorNearest = (name = 'wide') => rig.cams[name].depth.reduce((m, d) => Math.min(m, d), Infinity);

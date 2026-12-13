@@ -1,0 +1,250 @@
+// Safety layer (M5.5, #94): geometry, not learned (PLAN.md §3, item 5). It sweeps the path the car
+// is about to take, a band of the car's width along the arc of its commanded steering, through
+// what the cameras saw and through the tracked objects moved ahead by their velocities. From the
+// first conflict it gets a distance and a time to collision, caps the speed so the car can stop
+// before it, and brakes hard when the time to collision is short. A red head tracked ahead caps
+// the speed to stop at its line.
+//
+// It reads no ground truth (CLAUDE.md rule 1, import rule): camera frames, the car's own pose,
+// speed and steering, and the tracker's output arrive as arguments from main.js; the car's size
+// is passed in as options.
+//
+// Obstacles come from the depth image directly, at 0.25 m, rather than from the driving network's
+// 1 m grid: that grid keeps only the highest point of each cell, so a tree crown or a signal head
+// over the road would look like a wall, and at 1 m a car parked half a metre beside the lane would
+// look like it is in it. Here only points between the bumper and the roof count (lowY…highY).
+import { backProject } from '../sensors/frame.js';
+import { CLASS } from '../perception/classes.js';
+
+export const SAFETY = Object.freeze({
+  cell: 0.25,            // m, obstacle grid
+  ahead: 36,             // m covered in front of the pose the grid was painted at
+  behind: 2,
+  side: 8,               // m either side
+  lowY: 0.3,             // m: points lower than this are road, kerbs, paint
+  highY: 1.9,            // m: points higher than this pass over the car (1.65 m tall): crowns, signal heads
+  maxDepth: 40,
+  minPoints: 3,          // depth points a cell needs before it counts (single noisy pixels do not)
+  margin: 0.2,           // m added to each side of the car's width for the band (a lamp post stands 2.25 m
+                         // from the centre of a 3.5 m lane, so 0.3 already flagged posts when the car sat off-centre)
+  stopGap: 2,            // m kept to an obstacle when stopping for it
+  lineGap: 1,            // m kept before a red light's line (the post stands beside the line)
+  // The speed cap plans a stop at `decel`. Above the cap the layer brakes itself, as hard as the stop
+  // needs (a speed controller following a falling target lags about 1 m/s behind it); when that
+  // is more than `hardDecel`, or the time to collision is under `hardTtc` without the car slowing
+  // enough, it brakes fully.
+  decel: 3,
+  hardDecel: 5,
+  hardTtc: 1.2,
+  // The arc: curvature under `straightK` (1/50 m) is lane keeping, not a turn, and is taken off
+  // the wheels' curvature (held over 20 m, a 1° correction would put the band on the kerb); the arc
+  // turns at most a quarter circle, after which the path runs straight, as out of a junction.
+  straightK: 0.02,
+  maxTurn: Math.PI / 2,
+  horizon: 3,            // s of driving the sweep looks ahead, plus the stopping distance
+  minLook: 8, maxLook: 45,
+  step: 0.25,            // m between path samples
+  // Footprints of tracked objects along and across our path: a car is taken as lying along the
+  // lane (half its length along, half its width plus a little across), a person as a small disc.
+  along: { [CLASS.car]: 2.4, [CLASS.pedestrian]: 0.5 },
+  across: { [CLASS.car]: 1.1, [CLASS.pedestrian]: 0.5 },
+  moving: 1,             // m/s: tracks faster than this are taken from the tracker, not the depth image
+});
+
+/** Depth points between lowY and highY, counted in 0.25 m cells around the pose they were taken at. */
+export class ObstacleGrid {
+  constructor(o = SAFETY) {
+    this.o = o;
+    this.rows = Math.round((o.ahead + o.behind) / o.cell);
+    this.cols = Math.round((2 * o.side) / o.cell);
+    this.count = new Uint8Array(this.rows * this.cols);
+    this.pose = { x: 0, z: 0, heading: 0, c: 1, s: 0 };
+    this._p = { x: 0, y: 0, z: 0 };
+    this.ms = 0;
+  }
+
+  clear() { this.count.fill(0); }
+
+  setPose(pose) {
+    const p = this.pose;
+    p.x = pose.x; p.z = pose.z; p.heading = pose.heading; p.c = Math.cos(pose.heading); p.s = Math.sin(pose.heading);
+  }
+
+  /** Cell index of world point (x, z), or -1 outside. */
+  cellOf(x, z) {
+    const { o, pose } = this, dx = x - pose.x, dz = z - pose.z;
+    const fwd = dx * pose.c + dz * pose.s, right = -dx * pose.s + dz * pose.c;
+    const r = Math.floor((fwd + o.behind) / o.cell), c = Math.floor((right + o.side) / o.cell);
+    return r < 0 || r >= this.rows || c < 0 || c >= this.cols ? -1 : r * this.cols + c;
+  }
+
+  /** Marks a world point as an obstacle (tests and synthetic scenes). */
+  add(x, z, n = 255) { const i = this.cellOf(x, z); if (i >= 0) this.count[i] = Math.min(255, this.count[i] + n); }
+
+  /** Counts one camera frame's points, around `pose` (the car when the frame was taken). */
+  paintFrame(frame, pose, stride = 1) {
+    const t0 = performance.now();
+    this.clear();
+    this.setPose(pose);
+    const { width: W, height: H, depth } = frame, p = this._p, { lowY, highY, maxDepth } = this.o, count = this.count;
+    for (let y = 0; y < H; y += stride) {
+      for (let x = 0; x < W; x += stride) {
+        const d = depth[y * W + x];
+        if (d > maxDepth) continue;
+        backProject(frame, x, y, d, p);
+        if (p.y < lowY || p.y > highY) continue;
+        const i = this.cellOf(p.x, p.z);
+        if (i >= 0 && count[i] < 255) count[i]++;
+      }
+    }
+    this.ms = performance.now() - t0;
+  }
+
+  blocked(x, z) { const i = this.cellOf(x, z); return i >= 0 && this.count[i] >= this.o.minPoints; }
+}
+
+export class SafetyLayer {
+  /** @param {{length: number, width: number, rearOverhang: number, wheelbase: number}} car */
+  constructor(car, o = SAFETY) {
+    this.o = o;
+    this.front = car.length - car.rearOverhang;      // rear axle to front bumper
+    this.wheelbase = car.wheelbase;
+    this.half = car.width / 2 + o.margin;
+    this.out = { cap: Infinity, ttc: Infinity, distance: Infinity, cause: null, brake: false, need: 0, look: 0, curvature: 0, x: 0, z: 0 };
+    this._moving = [];
+    this._pt = { x: 0, z: 0 };
+    this._ax = { f: 0, r: 0, dh: 0 };
+  }
+
+  /**
+   * One check. Returns this.out:
+   *   cap       the highest speed (m/s) from which the car can still stop before the first conflict
+   *   ttc       time to collision at the present speed (s), Infinity without a conflict
+   *   distance  how far the front bumper travels before the conflict (m)
+   *   cause     'obstacle' | 'car' | 'pedestrian' | 'red' | null
+   *   brake     true when the layer wants full braking now
+   * @param {{pose: {x: number, z: number, heading: number}, speed: number, steer: number,
+   *          obstacles?: ObstacleGrid|null, tracks?: object[], light?: {cls: number, distance: number}|null}} s
+   *   steer is the commanded wheel angle in radians (positive to the right, as vehicle.js).
+   */
+  check({ pose, speed, steer, obstacles = null, tracks = [], light = null }) {
+    const o = this.o, out = this.out, v = Math.max(0, speed);
+    out.cap = Infinity; out.ttc = Infinity; out.distance = Infinity; out.cause = null; out.brake = false; out.need = 0;
+    const k0 = Math.tan(steer) / this.wheelbase;
+    const k = Math.sign(k0) * Math.max(0, Math.abs(k0) - o.straightK);
+    const look = Math.min(o.maxLook, Math.max(o.minLook, v * o.horizon + (v * v) / (2 * o.decel)));
+    out.look = look; out.curvature = k;
+
+    // Moving tracks are predicted; their points in the depth image are left to the prediction.
+    const moving = this._moving;
+    moving.length = 0;
+    for (const tr of tracks) if (o.along[tr.cls]) moving.push(tr);
+
+    const pt = this._pt, half = this.half, ax0 = this._ax, ch = Math.cos(pose.heading), sh = Math.sin(pose.heading);
+    let first = Infinity, cause = null, when = Infinity;
+    for (let s = 0; s <= look && first === Infinity; s += o.step) {
+      // The front bumper's centre after s m along the path of the rear axle, and its heading.
+      this.axle(s, ax0);
+      const h = pose.heading + ax0.dh, c = Math.cos(h), sn = Math.sin(h);
+      const fx = pose.x + ch * ax0.f - sh * ax0.r + c * this.front, fz = pose.z + sh * ax0.f + ch * ax0.r + sn * this.front;
+      const t = s / Math.max(v, 0.5);                 // when the bumper gets there at today's speed
+
+      // Tracked cars and people where they will be by then.
+      for (const tr of moving) {
+        const px = tr.px + (tr.vx || 0) * t, pz = tr.pz + (tr.vz || 0) * t, ra = o.along[tr.cls];
+        const dx = px - fx, dz = pz - fz;
+        const along = dx * c + dz * sn, across = -dx * sn + dz * c;
+        if (along > -ra && along < ra && Math.abs(across) < half + o.across[tr.cls]) {
+          // The bumper met the footprint's near edge between this sample and the last one; take
+          // the distance to that edge rather than the 0.25 m sample, so the needed deceleration
+          // does not jump by a step's worth at the end of a stop.
+          first = Math.max(s - o.step, s + along - ra, 0); when = first / Math.max(v, 0.5);
+          out.x = px; out.z = pz;
+          cause = tr.cls === CLASS.pedestrian ? 'pedestrian' : 'car';
+          break;
+        }
+      }
+      if (first !== Infinity || !obstacles) continue;
+      // What the depth image shows across the band at this point, except where a moving track is.
+      // Samples at cell spacing from edge to edge, half a cell in, so the cells touched reach half ± cell/2.
+      for (let w = -half + o.cell / 2; w <= half - o.cell / 2 + 1e-9; w += o.cell) {
+        pt.x = fx - sn * w; pt.z = fz + c * w;
+        if (!obstacles.blocked(pt.x, pt.z)) continue;
+        if (this._onMovingTrack(pt.x, pt.z)) continue;
+        first = s; when = t; cause = 'obstacle';
+        out.x = pt.x; out.z = pt.z;
+        break;
+      }
+    }
+
+    if (first !== Infinity) {
+      out.distance = first; out.cause = cause;
+      out.ttc = v > 0.1 ? Math.min(when, first / v) : Infinity;
+      out.cap = Math.sqrt(2 * o.decel * Math.max(0, first - o.stopGap));
+      // Full braking when a comfortable stop no longer fits, or the conflict is close in time and
+      // the car is not already slowing enough for it (a planned stop also has a short time to
+      // collision near its end, at constant speed, which is not a reason to brake harder).
+      out.need = this._needs(v, first - o.stopGap);
+      if (out.need > o.hardDecel || (out.ttc < o.hardTtc && this._needs(v, first) > o.decel)) out.brake = true;
+    }
+
+    // A red head ahead (or amber with room to stop): stop at its line, beside which it stands.
+    if (light && (light.cls === CLASS.red || light.cls === CLASS.yellow)) {
+      const line = light.distance - this.front - o.lineGap;
+      const room = (v * v) / (2 * o.decel);
+      if (line > -0.5 && (light.cls === CLASS.red || line > room)) {
+        const cap = Math.sqrt(2 * o.decel * Math.max(0, line));
+        if (cap < out.cap) { out.cap = cap; out.cause = 'red'; out.distance = Math.max(0, line); out.need = this._needs(v, line); }
+        if (this._needs(v, line) > o.hardDecel) out.brake = true;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The rear axle after s m of the last check's path, in the car's frame at the check: forward f,
+   * right r (m) and heading change dh (rad, positive to the right). Also used to draw the band.
+   */
+  axle(s, out) {
+    const k = this.out.curvature;
+    if (Math.abs(k) < 1e-6) { out.f = s; out.r = 0; out.dh = 0; return out; }
+    const arc = Math.min(s, this.o.maxTurn / Math.abs(k)), dh = k * arc, rest = s - arc;
+    out.f = Math.sin(dh) / k + Math.cos(dh) * rest;
+    out.r = (1 - Math.cos(dh)) / k + Math.sin(dh) * rest;
+    out.dh = dh;
+    return out;
+  }
+
+  /** Deceleration (m/s²) needed to stop from v within d metres; Infinity once d is used up. */
+  _needs(v, d) { return v < 0.3 ? 0 : d > 0.05 ? (v * v) / (2 * d) : Infinity; }
+
+  _onMovingTrack(x, z) {
+    for (const tr of this._moving) {
+      if (Math.hypot(tr.vx || 0, tr.vz || 0) < this.o.moving) continue;
+      const r = this.o.along[tr.cls] + 0.5;
+      if ((tr.px - x) ** 2 + (tr.pz - z) ** 2 < r * r) return true;
+    }
+    return false;
+  }
+
+  /** The target speed under the cap (give it to the speed controller, then call apply). */
+  limit(target) { return Math.min(target, this.out.cap); }
+
+  /**
+   * Overrides the controls after the speed controller: above the cap no throttle and at least the
+   * braking the stop needs; full braking when out.brake is set.
+   * @param {{throttle: number, brake: number}} ctl
+   * @param {number} brakeDecel  deceleration at full brake (vehicle.js VEHICLE.brakeDecel)
+   * @returns {boolean} whether the layer changed anything (an intervention)
+   */
+  apply(ctl, speed, brakeDecel) {
+    const out = this.out;
+    if (out.brake) { ctl.throttle = 0; ctl.brake = 1; return true; }
+    if (speed > out.cap + 0.3) {
+      ctl.throttle = 0;
+      ctl.brake = Math.max(ctl.brake, Math.min(1, out.need / brakeDecel));
+      return true;
+    }
+    return false;
+  }
+}

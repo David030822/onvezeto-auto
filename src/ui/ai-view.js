@@ -102,4 +102,47 @@ export class AiView {
     ctx.fillStyle = '#4f8cff';
     ctx.fillRect((n / 2 - 0.95) * k, (GRID.ahead - 3.75) * k, 1.9 * k, 4.6 * k);
   }
+
+  /**
+   * The safety layer (M5.5) over the grid: the band it swept along the steering arc, green when
+   * clear, amber while it caps the speed, red while it brakes fully, ending at the first conflict.
+   * Call after drawGrid. Also fills the panel's safety line, in Hungarian.
+   * @param {import('../safety/safety.js').SafetyLayer} layer
+   */
+  drawSafety(layer) {
+    const out = layer.out, k = this.cell, n = GRID.size, ctx = this.canvases.grid.getContext('2d');
+    const end = Math.min(out.look, out.distance), half = layer.half, front = layer.front, a = this._axle || (this._axle = { f: 0, r: 0, dh: 0 });
+    const color = out.brake ? '#ff5252' : out.cause ? '#ffd740' : '#69f0ae';
+    // Car frame: forward up, right to the right; the rear axle at row GRID.ahead, column n/2.
+    const at = (s, w, side) => {
+      layer.axle(s, a);
+      const c = Math.cos(a.dh), sn = Math.sin(a.dh);
+      const bf = a.f + c * front - sn * w * side, br = a.r + sn * front + c * w * side;
+      return [(n / 2 + br) * k, (GRID.ahead - bf) * k];
+    };
+    ctx.save();
+    ctx.globalAlpha = 0.35; ctx.fillStyle = color;
+    ctx.beginPath();
+    for (let s = 0; s <= end; s += 1) ctx.lineTo(...at(s, half, -1));
+    ctx.lineTo(...at(end, half, -1)); ctx.lineTo(...at(end, half, 1));
+    for (let s = Math.floor(end); s >= 0; s -= 1) ctx.lineTo(...at(s, half, 1));
+    ctx.closePath(); ctx.fill();
+    if (out.cause) {
+      ctx.globalAlpha = 1; ctx.strokeStyle = color; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(...at(end, half, -1)); ctx.lineTo(...at(end, half, 1)); ctx.stroke();
+    }
+    ctx.restore();
+    if (this.canvases.safety) this.canvases.safety.textContent = safetyText(out);
+  }
+}
+
+const CAUSE_NAMES = { obstacle: 'akadály', car: 'autó', pedestrian: 'gyalogos', red: 'piros lámpa' };
+
+/** The panel's line for the safety layer's state. */
+export function safetyText(out) {
+  if (!out.cause) return 'Biztonsági réteg: szabad az út';
+  const what = `${CAUSE_NAMES[out.cause]} ${out.distance.toFixed(0)} m-re`;
+  const ttc = Number.isFinite(out.ttc) ? `, ütközésig ${out.ttc.toFixed(1).replace('.', ',')} s` : '';
+  if (out.brake) return `Biztonsági réteg: vészfékez (${what}${ttc})`;
+  return `Biztonsági réteg: legfeljebb ${Math.round(out.cap * 3.6)} km/h (${what}${ttc})`;
 }

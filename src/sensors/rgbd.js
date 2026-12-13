@@ -33,10 +33,16 @@ export function createDepthMaterial(far) {
       uniform float uFar;
       varying float vDepth;
       void main() {
-        float d = clamp(vDepth / uFar, 0.0, 0.99999);
-        vec3 e = fract(d * vec3(1.0, 255.0, 65025.0));   // spread over three 8-bit channels
-        e.xy -= e.yz / 255.0;
-        gl_FragColor = vec4(e, 1.0);
+        // Spread over three 8-bit channels, each digit taken with floor() from the one before, so
+        // every channel is an exact multiple of 1/255 that the 8-bit store keeps as it is. (The
+        // drone's fract() form, e.xy -= e.yz / 255, could round its top digit one step off on
+        // some pixels: far / 255 = 1.57 m, which put phantom obstacles 1 m up just ahead of the car, M5.5.)
+        float v = clamp(vDepth / uFar, 0.0, 0.99999) * 255.0;
+        float hi = floor(v);
+        float r = (v - hi) * 255.0;
+        float mid = floor(r);
+        float lo = floor((r - mid) * 255.0);
+        gl_FragColor = vec4(hi, mid, lo, 255.0) / 255.0;
       }`,
   });
 }

@@ -370,6 +370,22 @@ about 500 s), on trips the demonstrations did not drive:
 
 On seed 1 the network trained on demonstrations alone never pulled away from standing (in traffic
 the expert stands a lot, and standing predicts standing); the round's own states taught it to.
+M5.5 (#94), the safety layer (`src/safety/`), 2026-12-13 in the container. It counts depth points
+between 0.3 and 1.9 m high in 0.25 m cells, sweeps a band 0.2 m wider than the car each side along
+the wheels' arc (curvature under 1/50 m is lane keeping and is taken off; at most a quarter turn,
+then straight on), and moves tracked cars and people ahead by their velocities. It caps the target
+speed so the car can stop 2 m short at 3 m/s², brakes as hard as the stop needs above the cap, and
+fully when that is over 5 m/s². A red head ahead caps the speed to stop 1 m before its line. Node
+tests: from 50 km/h it stops 2.1 m behind a stopped car without full braking above 10 km/h, stops
+for a pedestrian crossing 25 m ahead (0.7 m short of them), passes parked cars 1.65 m from its
+centre line and kerbside lamp posts untouched. `#drive` on seed 2026, empty city, 180 s on the same
+network, layer on → off (`#nosafety`): 1.61 → 1.56 km, rescues 6 → 9, collisions 0 → 0, lateral
+error mean 0.28 → 0.28 m; 7 interventions (one per 230 m), 2.0 s of overridden controls, 0.7 s of
+full braking, all for obstacles in the depth image (no perception in this run). Its check takes
+25 µs (every 1/60 s step), the grid 0.3–0.6 ms per wide image. Getting there: the first run had
+30 interventions, from a band bent onto the kerb by small steering corrections and from depth
+pixels 1.57 m too near (one step of the packed depth's top byte, far / 255), which the depth
+encoding now avoids by taking each digit with floor().
 
 **M6 — Manual driving with the guardian.** Keyboard and gamepad control. The driving network runs
 in shadow mode next to the human; the safety layer brakes for obstacles and red lights and
