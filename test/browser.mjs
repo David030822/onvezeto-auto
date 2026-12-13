@@ -442,9 +442,10 @@ try {
     }
 
     // #dagger-quick (M5.4, #93): in traffic, a score, a DAgger drive that records the expert's
-    // labels for the network's own states, retraining on both sets, and a second score.
+    // labels for the network's own states, retraining on both sets, and a second score. Two
+    // trainings and three drives: longer than the default wait on the CI runner.
     {
-      const { page: dgPage, app: dgApp } = await open(`${base}#dagger-quick`, 'dagger-quick');
+      const { page: dgPage, app: dgApp } = await open(`${base}#dagger-quick`, 'dagger-quick', 480000);   // 92 s here, about 2.3× that on the CI runner
       const d = dgApp && dgApp.dagger;
       if (!d) fail('dagger-quick: no result');
       else {
