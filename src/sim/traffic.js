@@ -377,7 +377,7 @@ export class Traffic {
       if (a.external || !this.canEnter(a, a.want)) {
         // The ego car is never stopped by this; it only takes its slot when it is free (M3.6
         // makes it wait like the others).
-        if (a.external && this.canEnter(a, a.want)) { a.hold = a.want; a.heldFor = 0; this.holder[a.want] = a.id; }
+        if (a.external && this.canEnter(a, a.want)) { a.hold = a.want; a.heldFor = 0; this.holder[a.want] = a.id; a.stopAt = Infinity; }
         continue;
       }
       if (a.hold >= 0) this.release(a);
@@ -389,18 +389,14 @@ export class Traffic {
     // Drive: steering from pure pursuit, acceleration from the IDM against the car ahead and the
     // stop line, whichever asks for less.
     for (const a of this.agents) {
-      if (a.external) continue;
+      // An ego car driven elsewhere (by the driving network, M5.4) still gets the acceleration the
+      // expert would choose here, as the label of what it should have done; it is not driven.
+      if (a.external) { if (a.ego && a.expert.route) a.acc = this.accel(a, lead); continue; }
       const car = a.vehicle, ex = a.expert;
       ex.update(car, dt);                           // pure pursuit and the speed profile
-      const v = car.speed, v0 = ex.targetSpeed;
-      this.leader(a, lead);
+      const v = car.speed;
+      const acc = this.accel(a, lead);
       if (lead.gap < a.minGap) a.minGap = lead.gap;
-      let acc = idmAccel(v, v0, lead.gap, v - lead.speed);
-      if (a.stopAt !== Infinity) {
-        acc = Math.min(acc, idmAccel(v, v0, a.stopAt - o.stopLineGap + IDM.gap, v));
-      }
-      a.zebraAt = this.zebraAhead(a);
-      if (a.zebraAt !== Infinity) acc = Math.min(acc, idmAccel(v, v0, a.zebraAt - o.zebraGap + IDM.gap, v));
       const c = a.controls;
       c.steer = ex.controls.steer;
       // Demonstrations (M5.2): the recorder pushes the ego car off its line with a steering offset;
@@ -428,6 +424,20 @@ export class Traffic {
       const rec = a.record;
       rec.x = car.x; rec.z = car.z; rec.heading = car.heading; rec.rot = -car.heading; rec.speed = car.speed;
     }
+  }
+
+  /**
+   * The IDM acceleration for agent a against the car ahead, its stop line and zebras, whichever
+   * asks for less. Uses the expert's latest update (its target speed); fills `lead`.
+   */
+  accel(a, lead) {
+    const o = this.o, v = a.vehicle.speed, v0 = a.expert.targetSpeed;
+    this.leader(a, lead);
+    let acc = idmAccel(v, v0, lead.gap, v - lead.speed);
+    if (a.stopAt !== Infinity) acc = Math.min(acc, idmAccel(v, v0, a.stopAt - o.stopLineGap + IDM.gap, v));
+    a.zebraAt = this.zebraAhead(a);
+    if (a.zebraAt !== Infinity) acc = Math.min(acc, idmAccel(v, v0, a.zebraAt - o.zebraGap + IDM.gap, v));
+    return acc;
   }
 
   checkLine(a, s0, s1, t) {

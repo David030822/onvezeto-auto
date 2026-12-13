@@ -47,7 +47,7 @@ import { DemoRecorder, DEMO } from './train/demos.js';
 import { INPUT_SIZE, fillInputs, lightAhead, leadAhead } from './driving/inputs.js';
 import { DrivingRunner } from './driving/runner.js';
 import drivingWorkerCode from 'worker:./driving/worker.js';
-import { splitByStretch, packDriving, DRIVING_TRAINING } from './train/driving.js';
+import { splitByStretch, packDriving, mergeDemos, DRIVING_TRAINING, DAGGER } from './train/driving.js';
 import { SPEED_SCALE } from './driving/net.js';
 import { mulberry32 } from './noise.js';
 import { CLASSES } from './perception/classes.js';
@@ -61,6 +61,9 @@ const LIGHTS = /lights/.test(hash);                     // signal states on the 
 // #drive (M5.3): record the expert, train the driving network, let it drive. Without traffic by
 // default (the #92 lap); #drive-cars30-people50 puts it in the full city.
 const DRIVE_RUN = /drive/.test(hash);
+// #dagger (M5.4): as #drive, then one DAgger round: the network drives, the expert labels, retrain.
+// With traffic by default (30 cars, 50 pedestrians), as #93 asks.
+const DAGGER_RUN = /dagger/.test(hash);
 const CARS = Number((hash.match(/cars(\d+)/) || [])[1] ?? (DRIVE_RUN ? 0 : 30));   // other cars (M3.2), #cars0 for none
 const PEOPLE = Number((hash.match(/people(\d+)/) || [])[1] ?? (DRIVE_RUN ? 0 : 50));  // pedestrians (M3.4), #people0 for none
 const SENSORS = !/nosensors/.test(hash);                // the car's cameras (M4.1); #nosensors turns them off
@@ -284,7 +287,10 @@ const rescuePoint = { x: 0, z: 0, heading: 0 };
 state.driveLive = { rescues: 0, actions: 0 };
 function netControls() {
   expert.update(vehicle);
-  netStall = Math.abs(vehicle.speed) < 0.3 && expert.targetSpeed > 2 && !traffic ? netStall + STEP : 0;
+  // Standing while the expert would go: in traffic, while its IDM would accelerate (not at a red
+  // light or behind a queue); in an empty city, while its speed profile is above walking pace.
+  const wouldGo = traffic ? traffic.ego.acc > 0.5 : expert.targetSpeed > 2;
+  netStall = Math.abs(vehicle.speed) < 0.3 && wouldGo ? netStall + STEP : 0;
   if (Math.abs(expert.lateral) > DRIVE.rescueLateral || netStall > DRIVE.stallTime) {
     routePoint(expert.route, expert.s, rescuePoint);
     vehicle.x = rescuePoint.x; vehicle.z = rescuePoint.z; vehicle.heading = rescuePoint.heading;
@@ -418,10 +424,14 @@ async function start() {
   if (DATASET_RUN) { await runDataset(); return; }
   if (DEMOS_RUN && rig) { if (TRAIN) await runTraining(); await runDemos(); return; }
   if (TRAIN && rig) await runTraining();
-  if (DRIVE_RUN && rig) { await runDemos(); await runDrivingTraining(); await runDrive(); }
+  if ((DRIVE_RUN || DAGGER_RUN) && rig) {
+    await runDemos();
+    await runDrivingTraining();
+    if (DAGGER_RUN) await runDagger(); else await runDrive();
+  }
   if (SCORE && rig) { await runPerceptionScore(); return; }
   setView('chase');
-  if (DRIVE_RUN && driving) setDriver('net');              // after the scored drive, the network keeps driving
+  if ((DRIVE_RUN || DAGGER_RUN) && driving) setDriver('net');              // after the scored drive, the network keeps driving
   if (AI_PANEL) setAiPanel(true);
   $('st-seed').textContent = String(seed);
   progress('Kész', '', 1);
@@ -675,7 +685,7 @@ async function runDemos() {
     groundSeen: +(meanChannel(r, CH.ground)).toFixed(3), paintSeen: +(meanChannel(r, CH.paint)).toFixed(4),
   };
   progress('Kész', `${r.count} minta`, 1);
-  if (!DRIVE_RUN) state.phase = 'done';
+  if (!DRIVE_RUN && !DAGGER_RUN) state.phase = 'done';
 }
 // Training the driving network (M5.3, #92) in a worker on the demonstrations just recorded, with
 // whole 20 s stretches held out for validation (train/driving.js).
@@ -722,21 +732,23 @@ async function runDrivingTraining(o = {}) {
 // network's and the expert's steering and target speed at each answer. A rescue (netControls)
 // puts the car back on the route, so the lateral error stays under DRIVE.rescueLateral and the
 // number of rescues is the measure of how far the network gets on its own.
-async function runDrive(seconds = QUICK ? 15 : 180) {
+async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_TRIPS } = {}) {
   const was = state.phase;
   state.phase = 'drive';
   const dt = DRIVE.interval;
   const trace = state.driveTrace = [];
   const g = new EgoGrid(), trk = new Tracker(), tracks = [];
   const pose = { t: 0, x: 0, z: 0, heading: 0 };
-  // Every scored drive starts where the page starts the car, standing, on the same first trip
-  // (a fresh planner with the city's seed), so runs on one seed are comparable.
+  // Every scored drive starts where the page starts the car, standing, on the same trips (a fresh
+  // planner with its own seed), so runs on one city are comparable. The trips are not the ones the
+  // demonstrations drove (those follow the city's seed), so the score is not taken on training data.
   const near = nearestLane(world.lanes, 0, 0, 'road'), p0 = pointAt(world.lanes.lanes[near.lane], near.s);
   vehicle.x = p0.x; vehicle.z = p0.z; vehicle.heading = p0.heading; vehicle.speed = 0; vehicle.steer = 0;
-  planner = expert.planner = new RoutePlanner(world.lanes, seed);
+  planner = expert.planner = new RoutePlanner(world.lanes, (seed * 7 + trips) >>> 0);
   setDriver('net');
   state.driveLive.rescues = 0;
   const startClock = simClock, startDistance = vehicle.distance, crashesBefore = events.counts.collision;
+  const redBefore = traffic ? traffic.ego.redRuns : 0, recCtx = { traffic, push: egoPush, car: vehicle, expert };
   let steps = 0, latSum = 0, latMax = 0, latOver = 0, answers = 0, steerErr = 0, speedErr = 0, ms = 0, traced = 0;
   let junctions = 0;
   const lat = [];
@@ -746,7 +758,7 @@ async function runDrive(seconds = QUICK ? 15 : 180) {
     if ((steps & 7) === 0) lat.push(e);
   };
   const t0 = performance.now();
-  while (simClock - startClock < seconds) {
+  while (simClock - startClock < seconds && !(rec && rec.full)) {
     pose.t = simClock; pose.x = vehicle.x; pose.z = vehicle.z; pose.heading = vehicle.heading;
     rig.captureAt('wide', vehicle.x, vehicle.z, vehicle.heading);
     if (runner) {
@@ -771,8 +783,10 @@ async function runDrive(seconds = QUICK ? 15 : 180) {
       // The expert's answer from the last step (1/60 s ago; netControls updates it every step).
       answers++;
       steerErr += Math.abs(a.steer - expert.controls.steer);
-      speedErr += Math.abs(a.speed - expert.targetSpeed);
+      speedErr += Math.abs(a.speed - expertSpeedLabel());
     }
+    // DAgger (M5.4): the state the network drove into, labelled with what the expert would do.
+    if (a && rec && rec.step(simClock - startClock, recCtx)) rec.sample(simClock - startClock, recCtx);
     // Junctions passed with the network at the wheel: the next junction's place along the route
     // moved on during the step, and no rescue planned a new route meanwhile.
     nextTurn(expert.route, expert.s, driveTurn);
@@ -796,11 +810,38 @@ async function runDrive(seconds = QUICK ? 15 : 180) {
     kmPerRescue: state.driveLive.rescues ? +(km / state.driveLive.rescues).toFixed(3) : null,
     junctions, answers, steerMaeVsExpert: +(steerErr / Math.max(1, answers)).toFixed(4), speedMaeVsExpert: +(speedErr / Math.max(1, answers)).toFixed(3),
     actMs: +(ms / Math.max(1, answers)).toFixed(2), collisions: events.counts.collision - crashesBefore,
+    redRuns: traffic ? traffic.ego.redRuns - redBefore : null, simulatedSeconds: +(simClock - startClock).toFixed(1),
     perception: !!runner, cars: CARS, people: PEOPLE,
   };
   progress('Kész', `${state.drive.km} km, ${state.drive.rescues} mentés`, 1);
   if (was === 'run') state.phase = 'run';
 }
+// The speed label the demonstrations use (demos.js): in traffic where the expert's IDM acceleration
+// takes it in 1 s, otherwise its speed profile.
+const SCORE_TRIPS = 1, DAGGER_TRIPS = 2;                   // planner seeds for scoring and for DAgger's own drive
+function expertSpeedLabel() {
+  return traffic ? Math.max(0, Math.min(DEMO.maxSpeed, vehicle.speed + traffic.ego.acc * DEMO.horizon)) : expert.targetSpeed;
+}
+
+// One DAgger round (M5.4, #93; Ross et al. 2011). The network trained on the demonstrations is
+// scored, then drives while the expert labels every state it gets into, so the data now holds the
+// network's own mistakes with the expert's answer to them. The two sets are merged, the network is
+// trained again from scratch on both, and scored again from the same start.
+async function runDagger() {
+  await runDrive();
+  const before = state.drive;
+  const count = QUICK ? 200 : DAGGER.samples;
+  const rec = new DemoRecorder({ seed: seed + 1, capacity: count, inputSize: INPUT_SIZE, demo: DAGGER.demo,
+    observe: (ctx, out, offset) => out.set(driving.inputs, offset) });   // the vector the network just answered
+  await runDrive(QUICK ? 120 : DAGGER.maxSeconds, { rec, trips: DAGGER_TRIPS });
+  const collect = state.drive, added = rec.result();
+  state.demoData = mergeDemos(state.demoData, added);
+  const first = state.drivingTraining;
+  await runDrivingTraining();
+  await runDrive();
+  state.dagger = { before, collect: { ...collect, samples: added.count }, after: state.drive, trainingBefore: first, trainingAfter: state.drivingTraining };
+}
+
 state.trainDriving = (o) => runDrivingTraining(o).then(() => state.drivingTraining);
 state.scoreDrive = (seconds) => (driving && driving.ready ? runDrive(seconds).then(() => state.drive) : null);
 

@@ -90,3 +90,45 @@ test('a left turner waits for an oncoming car arriving at the same time', () => 
   assert.equal(t2.holder[straight.id], 1, 'the oncoming car has the junction');
   assert.notEqual(t2.holder[left.id], 0, 'the left turner waits');
 });
+
+// M5.4: while the driving network has the wheel the ego car is external, and the traffic still
+// computes the acceleration the expert would choose (its speed label). Driving by that label alone
+// must stop the car before a busy zebra, as the expert itself does above.
+test('an external ego car gets the expert\'s acceleration as its label, and the label stops it before a busy zebra', async () => {
+  const { SpeedController } = await import('../src/sim/vehicle.js');
+  const seed = 2026, city = generateCity(seed), graph = buildLaneGraph(city);
+  const { crossings } = layoutMarkings(city);
+  const lights = new TrafficLights(city, graph);
+  lights.signalState = () => 'green';
+  const near = nearestLane(graph, 0, 0, 'road');
+  const p = pointAt(graph.lanes[near.lane], near.s);
+  const vehicle = new Vehicle({ x: p.x, z: p.z, heading: p.heading });
+  const planner = new RoutePlanner(graph, seed);
+  const expert = new ExpertDriver(graph, planner);
+  expert.start(planner.next(near.lane, near.s));
+  const traffic = new Traffic(graph, lights, seed, { count: 0, ego: { vehicle, expert } });
+  traffic.setEgoDriven(false);
+  traffic.setPeople(new Pedestrians(city, crossings, lights, seed, { count: 0 }));
+  const r = expert.route, FRONT = CAR.length - CAR.rearOverhang;
+  let zebra = null;
+  for (let k = 0; k < r.lanes.length && !zebra; k++) {
+    for (const z of traffic.zebras[r.lanes[k]] || []) if (r.offsets[k] + z.s0 > expert.s + FRONT + 30) { zebra = { at: r.offsets[k] + z.s0, ci: z.ci }; break; }
+  }
+  assert.ok(zebra, 'a zebra ahead');
+  traffic.fillZebras = function () { this.busy.fill(0); this.busy[zebra.ci] = 1; };
+  const pid = new SpeedController(), ctl = { steer: 0, throttle: 0, brake: 0 };
+  let minLabel = Infinity;
+  for (let t = STEP; t < 60; t += STEP) {
+    const e = expert.update(vehicle);
+    const label = Math.max(0, vehicle.speed + traffic.ego.acc * 1);
+    minLabel = Math.min(minLabel, label);
+    ctl.steer = e.steer;
+    pid.update(label, vehicle.speed, STEP, ctl);
+    vehicle.step(ctl);
+    traffic.step(t);
+  }
+  const gap = zebra.at - (expert.s + FRONT);
+  console.log(`  driven by the label: stopped ${gap.toFixed(2)} m before the zebra, speed ${vehicle.speed.toFixed(3)} m/s`);
+  assert.ok(vehicle.speed < 0.1, 'standing');
+  assert.ok(gap > 0 && gap < 5, `${gap.toFixed(2)} m before it`);
+});

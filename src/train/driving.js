@@ -9,6 +9,7 @@
 // would show the car on the wrong side of the road with the expert's label for the right side.
 import { mulberry32 } from '../noise.js';
 import { encodeLabel } from '../driving/net.js';
+import { DEMO } from './demos.js';
 
 export const DRIVING_TRAINING = Object.freeze({
   stretch: 20,          // s of driving that stay together on one side of the split
@@ -61,3 +62,32 @@ export function packDriving(demos, rows, { turnAbove = 1, turnCopies = 1 } = {})
 
 /** A fixed shuffle seed per city, so that training on the same demonstrations is repeatable. */
 export function trainingRand(seed) { return mulberry32((seed * 2654435761 + 0xd21e) >>> 0); }
+
+/**
+ * DAgger (M5.4, #93): how many states to label while the network drives, the most simulated time
+ * that may take, and the recorder settings for it: the same 4 Hz, no pushes (the network makes its
+ * own mistakes).
+ */
+export const DAGGER = Object.freeze({
+  samples: 2000,
+  maxSeconds: 900,
+  demo: Object.freeze({ ...DEMO, perturb: Object.freeze({ ...DEMO.perturb, gap: [1e9, 1e9] }) }),
+});
+
+/**
+ * Two recorded sets as one. The second set's times are moved past the first's, by a whole number
+ * of validation cycles, so its stretches never merge with the first set's and the split keeps
+ * holding out every fifth stretch of each.
+ */
+export function mergeDemos(a, b, { stretch = DRIVING_TRAINING.stretch, every = DRIVING_TRAINING.every } = {}) {
+  if (a.inputSize !== b.inputSize) throw new Error(`mergeDemos: input sizes ${a.inputSize} and ${b.inputSize}`);
+  const n = a.count + b.count, size = a.inputSize, cycle = stretch * every;
+  const last = a.count ? a.times[a.count - 1] : 0, shift = (Math.floor(last / cycle) + 1) * cycle;
+  const inputs = new Float32Array(n * size), labels = new Float32Array(n * 2), perturbed = new Uint8Array(n), times = new Float32Array(n);
+  inputs.set(a.inputs, 0); inputs.set(b.inputs, a.count * size);
+  labels.set(a.labels, 0); labels.set(b.labels, a.count * 2);
+  perturbed.set(a.perturbed, 0); perturbed.set(b.perturbed, a.count);
+  times.set(a.times, 0);
+  for (let i = 0; i < b.count; i++) times[a.count + i] = b.times[i] + shift;
+  return { count: n, inputSize: size, pushes: a.pushes + b.pushes, inputs, labels, perturbed, times, parts: [a.count, b.count] };
+}
