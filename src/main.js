@@ -120,11 +120,12 @@ const VIEWS = ['chase', 'cockpit', 'free'];
 const VIEW_NAMES = { chase: 'követő', cockpit: 'vezetőülés', free: 'szabad' };
 const HINTS = {
   expert: 'Az autó magát vezeti · M: kézi vezetés · C: nézet · L: sávok · másik város: #w123',
-  manual: '↑/W: gáz · ↓/S: fék, állva tolatás · ←/→ vagy A/D: kormány · M: önvezetés · C: nézet · L: sávok · másik város: #w123',
+  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · M: önvezetés · C: nézet · L: sávok · másik város: #w123',
   free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · L: sávok',
 };
 function setView(mode) {
   state.viewMode = mode;
+  driveKeys.active = state.driver === 'manual' && mode !== 'free';
   if (mode === 'chase') chase.snap(vehicle);
   else if (mode === 'cockpit') cockpit.snap(vehicle);
   else {
@@ -195,6 +196,7 @@ function stepCar(dt) {
 const DRIVER_NAMES = { expert: 'szakértő', manual: 'kézi' };
 function setDriver(mode) {
   state.driver = mode;
+  driveKeys.gear = 'D';                                    // taking over, the car is in drive
   if (mode === 'expert') {
     const near = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
     expert.start(planner.next(near.lane, near.s));
@@ -228,6 +230,8 @@ function loop(now) {
     camera.getWorldDirection(lookDir);
     minimap.draw(camera.position.x, camera.position.z, Math.atan2(-lookDir.x, -lookDir.z), halfFov, simClock);
     $('st-speed').textContent = String(Math.round(vehicle.speed * 3.6));
+    state.car.gear = state.driver === 'manual' ? driveKeys.gear : 'D';
+    $('st-gear').textContent = state.car.gear;
     // The posted limit where the car is (#65): map knowledge, as a sat-nav shows it.
     const here = nearestLane(world.lanes, vehicle.x, vehicle.z);
     state.car.limit = here.lane >= 0 ? Math.round(world.lanes.lanes[here.lane].speed * 3.6) : null;

@@ -144,6 +144,13 @@ async function carViewChecks(page) {
   if (!(ex.maxLateral < 0.6)) fail(`expert: lateral error reached ${ex.maxLateral} m`);
   await page.keyboard.press('m');
   const manual = await page.evaluate(() => window.__app.driver);
+  // The gear selector (after M4): Cmd moves it down to N, Shift back up to D; the panel shows it.
+  const gearShown = (g) => page.waitForFunction((g) => document.getElementById('st-gear').textContent === g, g, { timeout: 10000 }).then(() => g, () => null);
+  await page.keyboard.press('Meta');
+  const gN = await gearShown('N');
+  await page.keyboard.press('Shift');
+  const gD = await gearShown('D');
+  if (gN !== 'N' || gD !== 'D') fail(`gears: Cmd then Shift showed ${gN} then ${gD}, expected N then D`);
   await page.keyboard.press('m');
   const back = await page.evaluate(() => window.__app.driver);
   if (manual !== 'manual' || back !== 'expert') fail(`expert: M toggled to ${manual} then ${back}`);
