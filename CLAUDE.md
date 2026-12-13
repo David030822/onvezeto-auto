@@ -181,7 +181,7 @@ npm run test:browser -- fps   # 20 s frame-rate run of the #fps page (numbers on
 npm run test:browser -- perception   # the M4 exit run: full training, then 120 s of driving scored
                        # against the simulator (#perception); about 12 minutes in the cloud container
 npm run pretrain       # the page's whole training run (#train) headless; writes src/weights/bundled.js
-                       # and rebuilds, so the page drives from bundled weights (about N min in the container)
+                       # and rebuilds, so the page drives from bundled weights (57 min in the cloud container)
 npm run sim            # full city fast-forwarded (lights, 30 cars, parked cars, 50 pedestrians,
                        # the expert): 30 simulated minutes on seeds 1–5 and 2026, the M3 exit run
                        # (npm run sim -- 60 7 = 60 s on seed 7; npm run sim -- empty = the M2

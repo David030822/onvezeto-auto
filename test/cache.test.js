@@ -68,3 +68,11 @@ test('the cache keeps a set, ignores and removes a stale version, and works with
   assert.equal(await broken.load(specs, sizes), null);
   assert.equal(await broken.save({ networks: {} }), false);
 });
+
+test('the bundled weights fit the networks and this version', async () => {
+  const { default: bundled } = await import('../src/weights/bundled.js');
+  const { specs, sizes } = shapes(nets());
+  if (bundled === null) { console.log('  no bundled weights yet (npm run pretrain)'); return; }
+  assert.equal(whyUnusable(bundled, specs, sizes), null);
+  console.log(`  bundled: seed ${bundled.seed}, ${bundled.created}, ${JSON.stringify(bundled.report.driving.validation)}`);
+});

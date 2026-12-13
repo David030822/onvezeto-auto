@@ -954,7 +954,7 @@ async function runLearning() {
   await runDrivingTraining(); lap('daggerTraining');
   const p = state.perception.report, rounds = p.rounds;
   const set = {
-    seed, created: new Date().toISOString(), quick: QUICK,
+    version: WEIGHTS_VERSION, seed, created: new Date().toISOString(), quick: QUICK,
     networks: { perception: encodeWeights(state.perceptionWeights), driving: encodeWeights(state.drivingWeights) },
     report: {
       perception: { views: p.views, samples: rounds[rounds.length - 1].samples, accuracy: rounds[rounds.length - 1].accuracy },

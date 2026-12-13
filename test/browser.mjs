@@ -158,10 +158,15 @@ async function carViewChecks(page) {
   const gD = await gearShown('D');
   await page.keyboard.up('ArrowDown');
   if (gN !== 'N' || !stopped || gD !== 'D') fail(`gears: Cmd showed ${gN}; braked to a stop ${stopped}; Shift with the brake showed ${gD}; expected N, true, D`);
+  // With networks loaded (bundled weights, M5.6) M goes on to the network, and once more back to
+  // the expert, which drives for the traffic and event checks that follow.
   await page.keyboard.press('m');
+  const next = await page.evaluate(() => window.__app.driver);
+  const nets = await page.evaluate(() => !!(window.__app.weights && window.__app.weights.source !== 'none'));
+  if (next === 'net') await page.keyboard.press('m');
   const back = await page.evaluate(() => window.__app.driver);
-  if (manual !== 'manual' || back !== 'expert') fail(`expert: M toggled to ${manual} then ${back}`);
-  console.log(`expert: lateral error max ${ex.maxLateral.toFixed(3)} m over the 10 s run, M toggles manual and back`);
+  if (manual !== 'manual' || next !== (nets ? 'net' : 'expert') || back !== 'expert') fail(`expert: M toggled to ${manual}, ${next}, then ${back} (networks loaded: ${nets})`);
+  console.log(`expert: lateral error max ${ex.maxLateral.toFixed(3)} m over the 10 s run, M cycles manual, network, expert`);
   const range = (run) => [Math.min(...run.map((s) => s.d)), Math.max(...run.map((s) => s.d))];
   const [c0, c1] = range(chaseRun), [k0, k1] = range(cockpitRun);
   if (!(c0 >= 4 && c1 <= 14)) fail(`chase camera: distance to the car ${c0.toFixed(2)}–${c1.toFixed(2)} m, expected 4–14 m`);
@@ -526,8 +531,9 @@ try {
       const L = trApp.learned;
       if (!(L.cached && trApp.weights.source === 'trained' && trApp.driver === 'net')) fail(`train-quick: learned ${JSON.stringify({ L, w: trApp.weights, d: trApp.driver })}`);
       console.log(`train-quick: whole run ${L.seconds} s (${JSON.stringify(L.times)}), cached ${L.cached}`);
+      let loads = 0;
       const reload = async () => {
-        await trPage.goto(base); await trPage.reload();
+        await trPage.goto(`${base}?load=${++loads}`);           // a new URL each time: exactly one page load
         await trPage.waitForFunction(() => window.__app && window.__app.phase === 'run', null, { timeout: 120000, polling: 500 }).catch(() => {});
         return trPage.evaluate(() => ({ w: window.__app.weights, driver: window.__app.driver }));
       };
@@ -540,7 +546,7 @@ try {
       }));
       const r2 = await reload();
       if (!(r2.w && r2.w.source === 'bundled' && /version/.test(r2.w.cache))) fail(`cache: a stale version gave ${JSON.stringify(r2)}`);
-      console.log(`cache: reload used the cached set (${r1.w.created}); a stale version was ignored (${r2.w.cache}), bundled weights used`);
+      else console.log(`cache: reload used the cached set (${r1.w.created}); a stale version was ignored (${r2.w.cache}), bundled weights used`);
     } else fail('train-quick: no learned report');
     await trPage.close();
 
