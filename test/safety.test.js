@@ -408,3 +408,18 @@ test('signalled junction with the map\'s posts: a head counts only when its near
   layer.check({ pose, speed: 10, steer: 0, tracks: at(29.5, 2.4, CLASS.red), t: 0.2, signal: 30, signalHeads: posts });
   assert.notEqual(layer.out.cap, Infinity, 'red at our post takes it back');
 });
+
+test('with the map of posts, a red read away from this lane\'s post does not stop the car', () => {
+  const posts = new Float64Array([30, 2.65, 33, 7]);
+  const pose = { x: 0, z: 0, heading: 0 };
+  const layer = new SafetyLayer(CAR);
+  // No signalled junction ahead on the map: a red "head" (a sign's ring) changes nothing.
+  layer.check({ pose, speed: 10, steer: 0, tracks: [{ cls: CLASS.red, px: 20, pz: 3 }], light: { cls: CLASS.red, distance: 20 }, t: 0, mapped: true });
+  assert.equal(layer.out.cause, null, 'no lights on the map here');
+  // A junction ahead, seen green at our post, and a red read on a tree beside the road: drives on.
+  layer.check({ pose, speed: 10, steer: 0, tracks: [{ cls: CLASS.green, px: 30, pz: 2.8 }, { cls: CLASS.red, px: 22, pz: 4 }], t: 1, signal: 30, signalHeads: posts, mapped: true });
+  assert.equal(layer.out.cause, null, 'the red is not at our post');
+  // Red at our post: stops.
+  layer.check({ pose, speed: 10, steer: 0, tracks: [{ cls: CLASS.red, px: 30.4, pz: 2.5 }], t: 2, signal: 30, signalHeads: posts, mapped: true });
+  assert.equal(layer.out.cause, 'red');
+});

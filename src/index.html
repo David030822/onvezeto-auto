@@ -43,13 +43,16 @@
   #minimap { width: min(220px, 42vw); height: min(220px, 42vw); display: block; border-radius: 3px; background: #0a1016; }
   #map-panel p { color: var(--muted); font-size: 12px; }
 
-  #ai-panel { top: 16px; right: 16px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; max-width: calc(100vw - 350px); }
-  #ai-panel .ai-grid { display: grid; grid-template-columns: auto auto; gap: 8px 10px; align-items: start; }
+  /* A column on the right, as in M4, so the car in the middle of the view stays visible
+     (David's test round, 2026-12-14): the images at a fixed size, the text wrapping under them. */
+  #ai-panel { top: 16px; right: 16px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; width: 424px; box-sizing: border-box;
+              max-height: calc(100vh - 32px); overflow-y: auto; }
+  #ai-panel .ai-grid { display: grid; grid-template-columns: 196px 196px; gap: 6px 8px; align-items: start; }
   #ai-panel figure { margin: 0; display: flex; flex-direction: column; gap: 3px; }
   #ai-panel canvas { display: block; image-rendering: pixelated; border-radius: 2px; background: #0a1016; }
-  #ai-wide, #ai-depth { width: 256px; height: 160px; }
-  #ai-narrow { width: 192px; height: 120px; }
-  #ai-grid { width: 128px; height: 128px; }
+  #ai-wide, #ai-depth, #ai-narrow { width: 196px; height: 122px; }
+  #ai-grid { width: 122px; height: 122px; }
+  #ai-panel p { font-size: 11px; line-height: 1.35; margin: 0; }
   #ai-panel figcaption, #ai-panel p { color: var(--muted); font-size: 12px; }
   #ai-panel .legend span { white-space: nowrap; margin-right: 8px; }
 

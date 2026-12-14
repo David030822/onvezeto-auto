@@ -150,6 +150,14 @@ test('detect(): one box per object, placed in the world from the depth image', (
   const lastBg = { forward(p) { const r = redNet.forward(p); out[0] = r[1]; out[1] = r[2]; out[2] = r[0]; return out; } };
   const moved = detect(lastBg, frame, makeWindows(W, H, WIDE_SCALES), { threshold: 0.5, background: 2 });
   assert.deepEqual(moved.map((h) => [h.cls, h.dist]), hits.map((h) => [0, h.dist]));
+  // A height band per class (perception/classes.js CLASS_HEIGHTS): a band below both located
+  // points keeps none; one around them keeps both; a band for another class changes nothing.
+  const ys = hits.map((h) => h.wy);
+  const lo = Math.min(...ys), hi = Math.max(...ys);
+  const banded = (heights) => detect(redNet, frame, makeWindows(W, H, WIDE_SCALES), { threshold: 0.5, heights }).length;
+  assert.equal(banded([null, [lo - 3, lo - 2]]), 0);
+  assert.equal(banded([null, [lo - 0.1, hi + 0.1]]), 2);
+  assert.equal(banded([null, null, [lo - 3, lo - 2]]), 2);
 });
 
 test('detect() keeps the same boxes and positions as the drone version', () => {

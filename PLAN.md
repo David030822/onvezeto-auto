@@ -449,6 +449,17 @@ test: full throttle in reverse towards a wall stops 0.52 m from it (0.44 m with 
 Browser: full throttle in R towards a car broken down 12 m behind stops about 0.5 m from it, no
 collision ("01:17 · kézi · lassítás · akadály hátul 4,0 m · 15 km/h").
 
+M6.8 (#120), David's test round on 2026-12-14: empty boxes on the HUD (red lights on speed-limit
+signs and trees, pedestrians in tree crowns) and braking at junctions without a red light. Each
+detection's depth-located point must now lie in its class's height band (signal heads 2.9–5.5 m,
+cars and people on the road), cars need 0.8 and pedestrians 0.95, and under the guardian a head
+acts only when it is this lane's at a signalled junction on the map. `#perception-stored` (the
+bundled weights, no training; seed 2026, 120 s), before → after, tracks: false red heads within
+15 m 210 → 31 (precision 21.6% → 66.7%, recall 85.3% → 91.2%); false cars at 15–30 m 729 → 202
+(recall 86.8% both); false pedestrians within 30 m 1,243 → 643 (recall within 30 m 63.9% →
+61.1%); car recall within 30 m 83.3% → 83.9%; light state right within 30 m 78.4% → 81.1%. The "what
+the AI sees" panel is a 424 px column on the right again, and `[` / `]` are indicators too.
+
 **M7 — Polish.** WebXR cockpit mode, day and night, more classes (cyclists, signs),
 documentation, a hosted demo.
 

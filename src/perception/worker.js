@@ -14,6 +14,7 @@ import { mulberry32 } from '../noise.js';
 import { perceptionNet } from './net.js';
 import { detect } from './detect.js';
 import { makeWindows, WIDE_SCALES, NARROW_SCALES } from './windows.js';
+import { CLASS_HEIGHTS } from './classes.js';
 
 let net = null;
 const windows = {};
@@ -44,7 +45,7 @@ self.onmessage = async (e) => {
     } else if (m.type === 'detect') {
       const f = m.frame;
       const t0 = performance.now();
-      const hits = net ? detect(net, f, windowsFor(m.camera, f.width, f.height), { threshold: m.threshold }) : [];
+      const hits = net ? detect(net, f, windowsFor(m.camera, f.width, f.height), { threshold: m.threshold, heights: CLASS_HEIGHTS }) : [];
       const ms = performance.now() - t0;
       self.postMessage({ type: 'detections', id: m.id, camera: m.camera, hits, ms, frame: f }, [f.rgba.buffer, f.depth.buffer]);
     }

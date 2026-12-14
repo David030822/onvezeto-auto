@@ -14,14 +14,15 @@ const ds = [];
  * @param {{forward(x: Float32Array, offset: number): ArrayLike<number>}} net  softmax classifier
  * @param {object} frame  a camera frame (sensors/frame.js)
  * @param {{x: number, y: number, win: number, stride: number}[]} windows  from makeWindows()
- * @param {{threshold?: number | ArrayLike<number>, background?: number, maxRange?: number}} [options]
+ * @param {{threshold?: number | ArrayLike<number>, background?: number, maxRange?: number,
+ *          heights?: ([number, number]|null)[]|null}} [options]
  *   threshold: least probability of the winning class, one for all or one per class; background: index of the class that
  *   means "nothing here"; maxRange: detections farther than this (metres) are dropped.
  *   The patch is RGB-D when the network takes four channels (net.inputShape), colour only
  *   otherwise, as in the drone.
  * @returns {{x, y, win, stride, cls, score, dist, wx, wy, wz}[]}  strongest first
  */
-export function detect(net, frame, windows, { threshold = 0.9, background = 0, maxRange = 75 } = {}) {
+export function detect(net, frame, windows, { threshold = 0.9, background = 0, maxRange = 75, heights = null } = {}) {
   const { rgba, width: W, height: H, depth } = frame;
   const hits = [];
   const rgbd = net.inputShape && net.inputShape[2] === 4;
@@ -36,7 +37,7 @@ export function detect(net, frame, windows, { threshold = 0.9, background = 0, m
   }
   const kept = suppress(hits);
   for (const h of kept) locate(h, frame, depth, W);
-  return kept.filter((h) => h.dist < maxRange);
+  return kept.filter((h) => h.dist < maxRange && (!heights || !heights[h.cls] || (h.wy >= heights[h.cls][0] && h.wy <= heights[h.cls][1])));
 }
 
 /** Non-maximum suppression: the most confident window wins over its neighbours, whatever their class. */

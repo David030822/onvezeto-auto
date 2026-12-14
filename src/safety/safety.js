@@ -153,6 +153,7 @@ export class SafetyLayer {
     this._ax2 = { f: 0, r: 0, dh: 0 };
     this._red = { active: false, x: 0, z: 0, t: 0, cls: 0 };
     this._light = { cls: 0, distance: 0 };
+    this._own = { cls: 0, distance: Infinity };
     this.gaveUp = 0;                                   // signalled lines given up on (signalGiveUp)
     this._sig = { active: false, x: 0, z: 0, green: false, since: -1, gaveUp: false };
   }
@@ -172,8 +173,13 @@ export class SafetyLayer {
    *   signalled junction ahead, Infinity when there is none; it needs t. signalHeads are the
    *   map's post positions at that junction, [x, z, ...] with this lane's first.
    */
-  check({ pose, speed, steer, obstacles = null, tracks = [], light = null, t = null, signal = Infinity, signalHeads = null }) {
+  check({ pose, speed, steer, obstacles = null, tracks = [], light = null, t = null, signal = Infinity, signalHeads = null, mapped = false }) {
     const o = this.o, out = this.out, v = Math.max(0, speed);
+    // With the sat-nav's map of signal posts (the guardian, M6.2), a head acts only when it is
+    // this lane's at the signalled junction ahead: where the map has no lights, a red read is a
+    // false detection (a sign's red ring, a tree), and the car braked for them at junctions
+    // without lights (David's test round, 2026-12-14).
+    if (mapped) light = this._ownLight(signalHeads, tracks, pose);
     if (t !== null) light = this._remember(light, pose, v, t);
     out.cap = Infinity; out.ttc = Infinity; out.distance = Infinity; out.cause = null; out.brake = false; out.need = 0;
     const k0 = Math.tan(steer) / this.wheelbase;
@@ -306,6 +312,19 @@ export class SafetyLayer {
     if (d < this.front - 0.5 || age > (v < 0.5 ? o.redHold : o.redMemory)) { r.active = false; return light; }
     this._light.cls = r.cls; this._light.distance = d;
     return this._light;
+  }
+
+  /** The nearest tracked head that is this lane's (see _ownHead), as {cls, distance}, or null. */
+  _ownLight(heads, tracks, pose) {
+    if (!heads) return null;
+    const c = Math.cos(pose.heading), s = Math.sin(pose.heading), own = this._own;
+    own.distance = Infinity;
+    for (const tr of tracks) {
+      if (tr.cls < CLASS.red || !this._ownHead(tr, heads)) continue;
+      const fwd = (tr.px - pose.x) * c + (tr.pz - pose.z) * s;
+      if (fwd > 0 && fwd < own.distance) { own.distance = fwd; own.cls = tr.cls; }
+    }
+    return own.distance < Infinity ? own : null;
   }
 
   /** Whether a tracked head lies nearest the first post of `heads` ([x, z, ...]), within signalMatch m. */
