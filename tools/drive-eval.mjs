@@ -5,6 +5,7 @@
 // error from the route the expert would drive. Writes drive-eval.json and prints a table.
 //
 //   npm run drive-eval                     seeds 1, 2, 2026; 1,200 s each; two pages at a time
+//   npm run drive-eval -- --skip=nosafety-w1   leave out a run already done
 //   npm run drive-eval -- quick            30 s each (a check that it runs)
 //   npm run drive-eval -- --parallel=3     pages at a time
 //   npm run drive-eval -- w7 w8 w9         other cities
@@ -28,7 +29,11 @@ const browser = await chromium.launch({
   args: process.platform === 'linux' ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] : ['--ignore-gpu-blocklist'],
 });
 const jobs = [];
-for (const seed of seeds) for (const safety of [true, false]) jobs.push({ seed, safety });
+// --skip=nosafety-w1,... leaves out runs already done (the hash without '#eval-').
+const skip = ((args.find((a) => a.startsWith('--skip=')) || '--skip=').slice(7)).split(',').filter(Boolean);
+for (const seed of seeds) for (const safety of [true, false]) {
+  if (!skip.includes(`${safety ? '' : 'nosafety-'}w${seed}`)) jobs.push({ seed, safety });
+}
 const results = [];
 const t0 = Date.now();
 

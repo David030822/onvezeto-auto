@@ -420,7 +420,7 @@ const egoPush = { egoSteerOffset: 0 }, pushedCtl = { steer: 0, throttle: 0, brak
 const netCtl = { steer: 0, throttle: 0, brake: 0 }, netPid = new SpeedController();
 let driving = null, netStall = 0;
 const rescuePoint = { x: 0, z: 0, heading: 0 };
-state.driveLive = { rescues: 0, actions: 0 };
+state.driveLive = { rescues: 0, lateralRescues: 0, stallRescues: 0, actions: 0 };
 function netControls() {
   expert.update(vehicle);
   // Standing while the expert would go: in traffic, while its IDM would accelerate (not at a red
@@ -435,6 +435,7 @@ function netControls() {
     vehicle.x = rescuePoint.x; vehicle.z = rescuePoint.z; vehicle.heading = rescuePoint.heading;
     vehicle.speed = 0; vehicle.steer = 0;
     netPid.reset();
+    if (Math.abs(expert.lateral) > DRIVE.rescueLateral) state.driveLive.lateralRescues++; else state.driveLive.stallRescues++;
     netStall = 0;
     state.driveLive.rescues++;
     expert.update(vehicle);                                // its lateral error is 0 again
@@ -1138,7 +1139,7 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
   vehicle.x = p0.x; vehicle.z = p0.z; vehicle.heading = p0.heading; vehicle.speed = 0; vehicle.steer = 0;
   planner = expert.planner = new RoutePlanner(world.lanes, (seed * 7 + trips) >>> 0);
   setDriver('net');
-  state.driveLive.rescues = 0;
+  state.driveLive.rescues = 0; state.driveLive.lateralRescues = 0; state.driveLive.stallRescues = 0;
   const startClock = simClock, startDistance = vehicle.distance, crashesBefore = events.counts.collision;
   const sBefore = { ...state.safety, causes: { ...state.safety.causes } };
   const redBefore = traffic ? traffic.ego.redRuns : 0, recCtx = { traffic, push: egoPush, car: vehicle, expert };
@@ -1206,7 +1207,7 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
     seconds, wallSeconds: +((performance.now() - t0) / 1000).toFixed(1), km: +km.toFixed(3),
     meanSpeedKmh: +((km * 3600) / seconds).toFixed(1),
     lateral: { mean: +(latSum / Math.max(1, steps)).toFixed(3), p95: +(lat[Math.floor(0.95 * (lat.length - 1))] || 0).toFixed(3), max: +latMax.toFixed(3), over1m: +(latOver / Math.max(1, steps)).toFixed(4) },
-    rescues: state.driveLive.rescues, lampUpdates,
+    rescues: state.driveLive.rescues, lateralRescues: state.driveLive.lateralRescues, stallRescues: state.driveLive.stallRescues, lampUpdates,
     kmPerRescue: state.driveLive.rescues ? +(km / state.driveLive.rescues).toFixed(3) : null,
     junctions, answers, steerMaeVsExpert: +(steerErr / Math.max(1, answers)).toFixed(4), speedMaeVsExpert: +(speedErr / Math.max(1, answers)).toFixed(3),
     actMs: +(ms / Math.max(1, answers)).toFixed(2), collisions: events.counts.collision - crashesBefore,
@@ -1365,7 +1366,7 @@ async function runEval(stored) {
   const d = state.drive, s = d.safety;
   state.eval = {
     seed, seconds, safety: SAFETY_ON, weights: state.weights.source, km: d.km, meanSpeedKmh: d.meanSpeedKmh,
-    collisions: d.collisions, redRuns: d.redRuns, rescues: d.rescues, junctions: d.junctions, lateral: d.lateral,
+    collisions: d.collisions, redRuns: d.redRuns, rescues: d.rescues, lateralRescues: d.lateralRescues, stallRescues: d.stallRescues, junctions: d.junctions, lateral: d.lateral,
     interventions: s.on ? s.interventions : null, kmPerIntervention: s.on && s.interventions ? +(d.km / s.interventions).toFixed(3) : null,
     safetyCauses: s.on ? s.causes : null, overrideSeconds: s.on ? s.overrideSeconds : null, brakeSeconds: s.on ? s.brakeSeconds : null,
     wallSeconds: d.wallSeconds,

@@ -104,6 +104,16 @@ test('a parked car beside the path and a walker on the pavement change nothing',
   assert.ok(r.car.speed > 40 / 3.6 - 0.3);
 });
 
+test('a parked car tracked too close to the lane (its near side) does not hold the car when the depth image shows it in its bay', () => {
+  // The tracker puts the centre 1.7 m to the right; the car itself stands at 3.2 m (M5 exit run).
+  const r = drive({ speed: 30 / 3.6, seconds: 6, scene: (t, grid, tracks) => {
+    box(grid, 25, 3.2, 4.6, 1.9);
+    tracks.push({ cls: CLASS.car, px: 25, pz: 1.7, vx: 0, vz: 0 });
+  } });
+  assert.equal(r.capped, 0, 'never capped');
+  assert.ok(r.car.speed > 8, `still driving (${r.car.speed.toFixed(2)} m/s)`);
+});
+
 test('points over the car (a crown or a signal arm) and kerbs are not obstacles', () => {
   const grid = new ObstacleGrid();
   grid.setPose({ x: 0, z: 0, heading: 0 });
