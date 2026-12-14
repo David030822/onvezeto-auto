@@ -18,7 +18,7 @@ import { Vehicle, STEP, VEHICLE, SpeedController } from './sim/vehicle.js';
 import { ChaseCamera, CockpitCamera } from './ui/carcam.js';
 import { DriveKeys } from './ui/drive-keys.js';
 import { GamepadInput } from './ui/gamepad.js';
-import { RoutePlanner, nextTurn, limitAt, routePoint } from './sim/route.js';
+import { RoutePlanner, nextTurn, limitAt, routePoint, planRoute } from './sim/route.js';
 import { ExpertDriver } from './sim/expert.js';
 import { buildRouteOverlay } from './ui/route-overlay.js';
 import { TrafficLights } from './sim/lights.js';
@@ -82,6 +82,7 @@ const GUARDIAN_ON = !/noguardian/.test(hash);           // the same layer under 
 const GUARD_LIMITER = !/nolimiter/.test(hash);          // the guardian's speed limiter (M6.2); #nolimiter turns it off
 const LANE_KEEP_ON = !/nolanekeep/.test(hash);          // the lane-departure nudge under a person (M6.4); #nolanekeep turns it off
 const GUARD_SIGNALS = !/nosignals/.test(hash);          // signalled junctions from the sat-nav (M6.2); #nosignals turns them off
+const TAKEOVER_ON = !/notakeover/.test(hash);            // the safety driver who steers the network back (M6.9); #notakeover: rescues only
 const SCORE = /perception/.test(hash);                  // the M4 exit run: train, then score perception while driving (#77)
 const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-dump.mjs, tools/perception-lab.mjs)
 const SCORE_STORED = /stored/.test(hash);                   // with #perception: score the stored (bundled or cached) weights, no training
@@ -195,9 +196,9 @@ const VIEW_NAMES = { chase: 'követő', cockpit: 'vezetőülés', free: 'szabad'
 // front or the sides.
 const ORBIT_HINT = 'egérhúzás: körbejárás · F/L/R: elölről / balra / jobbra';
 const HINTS = {
-  expert: 'Az autó magát vezeti · M: kézi vezetés · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
-  net: 'A neurális háló vezet · M: szakértő · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
-  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · Q / E vagy [ / ]: index balra / jobbra · M: önvezetés · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
+  expert: 'Az autó magát vezeti · térkép: kattints egy célért · M: kézi vezetés · O: szabad vezetés · C: nézet · I: MI nézet · K: sávok',
+  net: 'A neurális háló vezet · térkép: kattints egy célért · M: szakértő · O: szabad vezetés · C: nézet · I: MI nézet · K: sávok',
+  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · Q / E vagy [ / ]: index · O: szabad vezetés · M: önvezetés · C: nézet · I: MI nézet · K: sávok',
   free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · I: MI nézet · K: sávok',
 };
 state.gamepad = () => ({ connected: gamepad.connected, active: gamepad.active, steer: gamepad.steer, throttle: gamepad.throttle, brake: gamepad.brake });
@@ -262,6 +263,10 @@ freecam.onKey = (k, code) => {
   if (side && state.phase === 'run' && state.driver === 'manual' && state.viewMode !== 'free') setIndicator(side);
   if (k === 'c' && state.phase === 'run') setView(VIEWS[(VIEWS.indexOf(state.viewMode) + 1) % VIEWS.length]);
   if (k === 'i' && state.phase === 'run') setAiPanel(!state.aiPanel.open);
+  // O: free driving (M6.9); from self-driving it takes the wheel too.
+  if (k === 'o' && state.phase === 'run') {
+    if (!override && state.driver !== 'manual') { override = true; setDriver('manual'); setOverride(true); } else setOverride(!override);
+  }
   // M: expert → by hand → the network (once trained, M5.3) → expert.
   if (k === 'm' && state.phase === 'run') setDriver(state.driver === 'expert' ? 'manual' : state.driver === 'manual' && driving && driving.ready ? 'net' : 'expert');
 };
@@ -337,7 +342,8 @@ function setDriver(mode) {
   $('ai-safety').hidden = !shown;
   if (shown) $('ai-safety').textContent = 'Biztonsági réteg: vár a következő képre';
   if (traffic) traffic.setEgoDriven(mode === 'expert');
-  $('st-driver').textContent = DRIVER_NAMES[mode];
+  $('st-driver').textContent = DRIVER_NAMES[mode] + (override && mode === 'manual' ? ' · szabad' : '');
+  if (mode === 'net') takeoverT = -1;
   setView(state.viewMode);                                 // refreshes the hint line
   // Who drives now, in the middle of the screen for a moment (M6.6): a switch must never go unnoticed.
   if (state.phase === 'run') showDriverToast(mode);
@@ -345,8 +351,11 @@ function setDriver(mode) {
 const TOASTS = { manual: 'Kézi vezetés: a tiéd a kormány', expert: 'Önvezetés: szakértő', net: 'Önvezetés: neurális háló' };
 let toastTimer = 0;
 function showDriverToast(mode) {
+  showToast(TOASTS[mode] + (mode === 'manual' && GUARDIAN_ON ? (override ? ' · szabad vezetés (O)' : ' · a védőrendszer figyel') : ''));
+}
+function showToast(text) {
   const el = $('driver-toast');
-  el.textContent = TOASTS[mode] + (mode === 'manual' && GUARDIAN_ON ? ' · a védőrendszer figyel' : '');
+  el.textContent = text;
   el.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.hidden = true; }, 2500);
@@ -424,11 +433,16 @@ state.stopCarBehind = (gap = 12) => {
 // rescue, as a safety driver would take the wheel. (Letting the expert drive back proved worse: a
 // car wedged against a wall stayed wedged.)
 const DRIVE = Object.freeze({ rescueLateral: 2, stallTime: 4, interval: 0.1 });
+// The safety driver on the page (M6.9): takes the wheel past `lateral` m off the route, gives it
+// back after at least `min` s once within `back` m; the car is put back only past `rescueLateral`
+// m meanwhile, or after `max` s. #notakeover turns it off (rescues only, as in a scored drive).
+const TAKEOVER = Object.freeze({ lateral: 1, back: 0.3, min: 1, max: 6, rescueLateral: 3.5 });
+let takeoverT = -1;                                        // s the safety driver has had the wheel; -1: the network has it
 const egoPush = { egoSteerOffset: 0 }, pushedCtl = { steer: 0, throttle: 0, brake: 0 };
 const netCtl = { steer: 0, throttle: 0, brake: 0 }, netPid = new SpeedController();
 let driving = null, netStall = 0;
 const rescuePoint = { x: 0, z: 0, heading: 0 };
-state.driveLive = { rescues: 0, lateralRescues: 0, stallRescues: 0, actions: 0 };
+state.driveLive = { rescues: 0, lateralRescues: 0, stallRescues: 0, actions: 0, takeovers: 0 };
 function netControls() {
   expert.update(vehicle);
   // Standing while the expert would go: in traffic, while its IDM would accelerate (not at a red
@@ -438,7 +452,25 @@ function netControls() {
   // is not a stall.
   const wouldGo = traffic ? traffic.ego.acc > 0.5 && traffic.ego.stopAt > 8 : expert.targetSpeed > 2;
   netStall = Math.abs(vehicle.speed) < 0.3 && wouldGo ? netStall + STEP : 0;
-  if (Math.abs(expert.lateral) > DRIVE.rescueLateral || netStall > DRIVE.stallTime) {
+  const lateral = Math.abs(expert.lateral);
+  // On the page (not in a scored drive, whose rescues are the measure): a drift is caught early
+  // by a safety driver who steers back to the route and hands the wheel back (M6.9, takeover).
+  // The car being put back on the route, a jump David saw as the car going forward and then back,
+  // is left for a car stuck or still drifting away under the safety driver.
+  if (TAKEOVER_ON && state.phase === 'run') {
+    if (takeoverT < 0 && lateral > TAKEOVER.lateral && netStall === 0) {
+      takeoverT = 0;
+      state.driveLive.takeovers++;
+      events.add('safety', simClock, ['ego'], vehicle.x, vehicle.z, { driver: 'net', cause: 'takeover', distance: Math.round(lateral * 100) / 100, speed: Math.round(vehicle.speed * 100) / 100, brake: false });
+    } else if (takeoverT >= 0) {
+      takeoverT += STEP;
+      if (takeoverT > TAKEOVER.min && lateral < TAKEOVER.back) takeoverT = -1;
+    }
+  }
+  const holding = takeoverT >= 0 && takeoverT < TAKEOVER.max;
+  if ((holding ? lateral > TAKEOVER.rescueLateral : lateral > DRIVE.rescueLateral) || netStall > DRIVE.stallTime) {
+    if (state.phase === 'run') events.add('safety', simClock, ['ego'], vehicle.x, vehicle.z, { driver: 'net', cause: 'rescue', stall: netStall > DRIVE.stallTime, distance: netStall > DRIVE.stallTime ? null : Math.round(lateral * 100) / 100, speed: Math.round(vehicle.speed * 100) / 100, brake: false });
+    takeoverT = -1;
     routePoint(expert.route, expert.s, rescuePoint);
     vehicle.x = rescuePoint.x; vehicle.z = rescuePoint.z; vehicle.heading = rescuePoint.heading;
     vehicle.speed = 0; vehicle.steer = 0;
@@ -449,15 +481,18 @@ function netControls() {
     expert.update(vehicle);                                // its lateral error is 0 again
   }
   const a = driving.action;
-  netCtl.steer = a.steer;
-  if (!SAFETY_ON || !safetyReady) { netPid.update(a.speed, vehicle.speed, STEP, netCtl); return netCtl; }
+  netCtl.steer = takeoverT >= 0 ? expert.controls.steer : a.steer;
+  // Slowed down for a picked destination (the sat-nav's "arriving"), and under the safety driver
+  // no faster than the expert would go there.
+  const want = takeoverT >= 0 || expert.toGo < ARRIVE.range ? Math.min(a.speed, expert.targetSpeed) : a.speed;
+  if (!SAFETY_ON || !safetyReady) { netPid.update(want, vehicle.speed, STEP, netCtl); return netCtl; }
   // The safety layer (M5.5, #94) checks every step, against the obstacles of the newest wide
   // image and the newest tracks, along the arc of the wheels' present angle (the network's answers
   // jitter by a few degrees, which over 20 m would swing the band into the kerbside posts). It caps
   // the target the PID follows, then overrides throttle and brake when the car is still above the cap.
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
     tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock });
-  netPid.update(safety.limit(a.speed), vehicle.speed, STEP, netCtl);
+  netPid.update(safety.limit(want), vehicle.speed, STEP, netCtl);
   const acted = safety.apply(netCtl, vehicle.speed, VEHICLE.brakeDecel);
   noteSafety(acted, out);
   return netCtl;
@@ -470,8 +505,24 @@ let guardLimit = Infinity, guardLimitAt = -Infinity, guardSignal = Infinity, gua
 const guardLanePoint = { x: 0, z: 0, heading: 0 };
 const GUARD_SIGNAL_RANGE = 80;                             // m of signalled stop line the sat-nav passes on
 const GUARD_BLIND_SPEED = 2;                               // m/s the throttle works up to before the first image
+// Free driving (M6.9, David's test round): O turns every limit under the person's keys off (the
+// guardian, the speed limiter, the signalled lines, the lane nudge, the rear guardian), O again
+// turns them back on. The walls still hold: the car cannot drive through anything.
+let override = false;
+state.override = false;
+function setOverride(on) {
+  override = on;
+  state.override = on;
+  safetyReady = false; rearReady = false;                  // back on, the layers wait for a new image
+  safety.forget(); laneKeep.forget();
+  $('ai-safety').hidden = !safetyOn();
+  $('st-driver').textContent = DRIVER_NAMES[state.driver] + (on && state.driver === 'manual' ? ' · szabad' : '');
+  setView(state.viewMode);                                 // the hint line
+  showToast(on ? 'Szabad vezetés: minden korlát kikapcsolva · O: vissza' : 'A védőrendszer újra figyel');
+}
+state.setOverride = setOverride;
 function guardManual(ctl) {
-  if (!GUARDIAN_ON) return ctl;
+  if (!GUARDIAN_ON || override) return ctl;
   if (ctl.reverse || vehicle.speed < -0.05) return guardReverse(ctl);
   const steer = laneSteer(ctl.steer);
   if (!safetyReady) {
@@ -514,6 +565,7 @@ function guardManual(ctl) {
 // are logged as the safety layer's are, with cause 'lane'.
 const laneKeep = new LaneKeep(CAR, VEHICLE);
 const LANE_OUT = Object.freeze({ cause: 'lane', brake: false });
+const TAKEOVER_OUT = Object.freeze({ cause: 'takeover', brake: false });
 const INDICATOR_TIME = 10;                                 // s an indicator stays on unless cancelled
 let laneQuiet = Infinity, laneActedAt = -Infinity, indicatorAt = -Infinity, laneKeepOn = LANE_KEEP_ON;
 state.laneKeep = laneKeep;
@@ -607,7 +659,7 @@ function guardReverse(ctl) {
   return guardedCtl;
 }
 /** Whether the rear camera should run: by hand, in R. */
-function rearWanted() { return state.driver === 'manual' && driveKeys.gear === 'R' && state.viewMode !== 'free'; }
+function rearWanted() { return state.driver === 'manual' && driveKeys.gear === 'R' && state.viewMode !== 'free' && !override; }
 /** A new rear image: the obstacles behind, around the car as it is now (skipped if taken elsewhere). */
 function paintRear() {
   const f = rig.frames.rear;
@@ -617,7 +669,7 @@ function paintRear() {
   state.safety.rearMs = +rearGrid.ms.toFixed(2);
 }
 /** Whether the safety layer watches the driver at the wheel now: the network, or a person (the guardian). */
-function safetyOn() { return state.driver === 'net' ? SAFETY_ON : state.driver === 'manual' && GUARDIAN_ON; }
+function safetyOn() { return state.driver === 'net' ? SAFETY_ON : state.driver === 'manual' && GUARDIAN_ON && !override; }
 // Safety interventions, counted and logged once per episode: an episode starts when the layer
 // first overrides the controls and ends after SAFETY_QUIET s without an override.
 const guardLog = new GuardLog($('guard'));
@@ -669,8 +721,59 @@ function paintSafety(tracks, from = rig.frames.wide) {
 }
 function replanExpert() {
   const near = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
-  expert.start(planner.next(near.lane, near.s));
+  const toPin = destination && planRoute(world.lanes, near.lane, near.s, destination.lane, destination.s);
+  if (toPin) expert.start(toPin, { final: true });
+  else expert.start(planner.next(near.lane, near.s));
   setRoute(expert.route);
+}
+// A destination picked on the map (M6.9, David's test round): the pointer over the minimap shows
+// a faint pin, a click drops it on the nearest road lane, and the shortest way there by driven
+// length (planRoute, Dijkstra over the lane graph) becomes the route. The expert and the sat-nav
+// follow it; the car stops at the pin, and stands there until the next pin or M. Navigation
+// knows the street map, so this stays on the sat-nav's side (CLAUDE.md rule 1): the network is
+// told the turns on the way, as on any route, and is slowed down for the pin as by a limit.
+let destination = null;                                    // { lane, s, x, z } or null
+const pinAt = { x: 0, z: 0 };
+const ARRIVE = Object.freeze({ range: 60, at: 3, speed: 0.5 });   // m the network is slowed from; m and m/s that count as arrived
+state.destination = { pins: 0, arrivals: 0, active: false, toGo: null };
+function setDestination(x, z) {
+  if (!world || state.phase !== 'run') return null;
+  const near = nearestLane(world.lanes, x, z, 'road');
+  if (near.lane < 0) return null;
+  const lane = world.lanes.lanes[near.lane];
+  // Not right at a lane's ends, where it meets a junction: a few metres in, as the planner's own trips.
+  const sAt = Math.max(5, Math.min(lane.length - 5, near.s)), p = pointAt(lane, sAt);
+  destination = { lane: lane.id, s: sAt, x: p.x, z: p.z };
+  minimap.pin = destination;
+  state.destination.pins++; state.destination.active = true;
+  replanExpert();                                          // also under manual driving: the sat-nav line shows the way
+  if (state.driver === 'net') { netStall = 0; takeoverT = -1; }
+  showToast(`Új cél: ${Math.round(expert.route.length)} m`);
+  return { lane: lane.id, s: sAt, x: p.x, z: p.z, length: Math.round(expert.route.length) };
+}
+function arrived() {
+  destination = null;
+  minimap.pin = null;
+  state.destination.arrivals++; state.destination.active = false;
+  minimap.setRoute(ROUTE ? route : null);
+  showToast('Megérkeztünk · kattints a térképre egy új célért, jobb klikk: tovább');
+}
+state.setDestination = setDestination;
+{
+  const map = $('minimap');
+  map.addEventListener('pointermove', (e) => { minimap.hover = minimap.toWorld(e.clientX, e.clientY, pinAt); });
+  map.addEventListener('pointerleave', () => { minimap.hover = null; });
+  map.addEventListener('click', (e) => { const p = minimap.toWorld(e.clientX, e.clientY, pinAt); setDestination(p.x, p.z); });
+  // Right click: the pin is taken away, and the car goes back to trips of its own.
+  map.addEventListener('contextmenu', (e) => { e.preventDefault(); clearDestination(); });
+}
+function clearDestination() {
+  if (!destination && !expert.final) return;
+  destination = null;
+  minimap.pin = null;
+  state.destination.active = false;
+  replanExpert();
+  showToast('Cél törölve');
 }
 // One input vector from the newest grid, the car's speed, the sat-nav's next turn and limit, and the tracks.
 const driveTurn = { turn: null, distance: Infinity, at: -1 }, driveLight = { cls: 0, distance: 0 }, driveLead = { gap: 0, speed: 0 };
@@ -713,7 +816,9 @@ function loop(now) {
   }
   // The guardian's line over the view (M6.3) while the layer acts, and its log fading out.
   const laneNow = state.driver === 'manual' && simClock - laneActedAt < GUARD_LOG.holdNow && !(simClock - safetyActedAt < GUARD_LOG.holdNow);
-  guardLog.update(simClock, laneNow || (safetyOn() && simClock - safetyActedAt < GUARD_LOG.holdNow), laneNow ? LANE_OUT : safetyActedOut, Math.abs(vehicle.speed), !laneNow && safetyActedOut === rearSafety.out);
+  const takeNow = state.driver === 'net' && takeoverT >= 0;  // the safety driver has the wheel (M6.9)
+  guardLog.update(simClock, takeNow || laneNow || (safetyOn() && simClock - safetyActedAt < GUARD_LOG.holdNow),
+    takeNow ? TAKEOVER_OUT : laneNow ? LANE_OUT : safetyActedOut, Math.abs(vehicle.speed), !takeNow && !laneNow && safetyActedOut === rearSafety.out);
   if (state.viewMode === 'chase') chase.update(vehicle, dt);
   else if (state.viewMode === 'cockpit') cockpit.update(vehicle);
   else freecam.update(dt);
@@ -771,9 +876,15 @@ function loop(now) {
     state.car.limit = here.lane >= 0 ? Math.round(world.lanes.lanes[here.lane].speed * 3.6) : null;
     $('st-limit').textContent = state.car.limit ? `${state.car.limit} km/h` : '–';
     // The sat-nav line: the only thing about the route the driving network will be told (M5).
-    if (state.driver !== 'manual') {
+    // A picked destination (M6.9): reached once the car stands on it, whoever drives.
+    if (destination && expert.final) {
+      state.destination.toGo = Math.round(expert.toGo);
+      if (expert.toGo < ARRIVE.at && Math.abs(vehicle.speed) < ARRIVE.speed && Math.abs(expert.lateral) < 3) arrived();
+    }
+    if (state.driver !== 'manual' || destination) {
       nextTurn(route, expert.s, turnNow);
-      $('st-turn').textContent = turnNow.turn ? `${TURN_NAMES[turnNow.turn]} ${Math.round(turnNow.distance)} m` : '–';
+      $('st-turn').textContent = turnNow.turn && turnNow.distance < expert.toGo ? `${TURN_NAMES[turnNow.turn]} ${Math.round(turnNow.distance)} m`
+        : destination ? `cél ${Math.round(expert.toGo)} m` : '–';
     } else $('st-turn').textContent = '–';
   }
   frames++;
@@ -1782,13 +1893,13 @@ const vehicle = new Vehicle();
 function setRoute(r) {
   route = r;
   const next = nextTurn(r, r.startS);
-  state.route = { lanes: r.lanes.length, length: Math.round(r.length), junctions: r.junctions.length, turns: r.junctions.map((j) => j.turn), next: { turn: next.turn, distance: Math.round(next.distance) } };
+  state.route = { lanes: r.lanes.length, length: Math.round(r.length), junctions: r.junctions.length, turns: r.junctions.map((j) => j.turn), next: { turn: next.turn, distance: Math.round(next.distance) }, final: expert.final };
+  minimap.setRoute(ROUTE || destination ? r : null);       // the way to a picked destination is always drawn (M6.9)
   if (!ROUTE) return;
   if (routeMesh) { scene.remove(routeMesh); routeMesh.geometry.dispose(); }
   routeMesh = buildRouteOverlay(r);
   scene.add(routeMesh);
   state.routeOverlay = true;
-  minimap.setRoute(r);
 }
 function placeCar() {
   if (!car) {

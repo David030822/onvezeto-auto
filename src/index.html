@@ -40,7 +40,7 @@
   .stats dd { margin: 0; font: 600 22px/1.1 var(--display); font-variant-numeric: tabular-nums; }
 
   #map-panel { right: 16px; bottom: 16px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
-  #minimap { width: min(220px, 42vw); height: min(220px, 42vw); display: block; border-radius: 3px; background: #0a1016; }
+  #minimap { width: min(220px, 42vw); height: min(220px, 42vw); display: block; border-radius: 3px; background: #0a1016; cursor: crosshair; }
   #map-panel p { color: var(--muted); font-size: 12px; }
 
   /* A column on the right, as in M4, so the car in the middle of the view stays visible
@@ -153,7 +153,7 @@
 <section class="panel" id="map-panel" aria-label="Térkép">
   <h2>Térkép</h2>
   <canvas id="minimap" width="440" height="440"></canvas>
-  <p>Piros pont: lámpás kereszteződés</p>
+  <p>Piros pont: lámpás kereszteződés<br>Kattintás: cél · jobb klikk: cél törlése</p>
 </section>
 
 <section class="panel" id="bench" aria-label="Teljesítménymérés" hidden></section>

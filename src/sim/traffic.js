@@ -447,6 +447,8 @@ export class Traffic {
     this.leader(a, lead);
     let acc = idmAccel(v, v0, lead.gap, v - lead.speed);
     if (a.stopAt !== Infinity) acc = Math.min(acc, idmAccel(v, v0, a.stopAt - o.stopLineGap + IDM.gap, v));
+    // The ego car's picked destination (M6.9): stop with the rear axle on it, as at a stop line.
+    if (a.ego && a.expert.final) acc = Math.min(acc, idmAccel(v, v0, a.expert.toGo + IDM.gap, v));
     a.zebraAt = this.zebraAhead(a);
     if (a.zebraAt !== Infinity) acc = Math.min(acc, idmAccel(v, v0, a.zebraAt - o.zebraGap + IDM.gap, v));
     return acc;

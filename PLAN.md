@@ -460,6 +460,21 @@ bundled weights, no training; seed 2026, 120 s), before → after, tracks: false
 61.1%); car recall within 30 m 83.3% → 83.9%; light state right within 30 m 78.4% → 81.1%. The "what
 the AI sees" panel is a 424 px column on the right again, and `[` / `]` are indicators too.
 
+M6.9 (#122), from David's second test round: O turns free driving on and off. With it on, the
+guardian, the limiter, the signalled lines, the lane nudge and the rear guardian are all off, and the
+walls still hold. A click on the minimap drops a pin on the nearest road lane, and the shortest
+route there by driven length (`planRoute`) becomes the route. The expert stops on it (the
+profile comes down to standing at the end, and in traffic an IDM stop as at a stop line). The
+network follows its turns and is slowed for it within 60 m. A right click clears it. Node tests,
+seed 2026: a 620 m route to a pin is driven in 78 s and the car stops 0.49 m from it in an empty
+city; in traffic it stops on it after 136 s. The car "jumping forward and back" was the network's
+rescues (put back on the route past 2 m off). On the page, a safety driver now takes the wheel
+from 1 m off and hands it back within 0.3 m; the car is put back only past 3.5 m, or when stuck.
+Default page, network driving, cloud container (software rendering, about 1–2 network answers
+per second), about 85 simulated s: 6 backward jumps of 0.15–1.36 m and 7 rescues without it
+(`#notakeover`), 0 jumps and 1 rescue (stuck) with it, from 12 takeovers. Scored drives keep the
+rescues as their measure.
+
 **M7 — Polish.** WebXR cockpit mode, day and night, more classes (cyclists, signs),
 documentation, a hosted demo.
 

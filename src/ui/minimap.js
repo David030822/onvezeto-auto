@@ -6,6 +6,8 @@
 // The minimap shows the city's layout, which is ground truth; it is for the person watching, and
 // nothing on the AI side reads it.
 
+import { routePoint } from '../sim/route.js';
+
 /** Small map symbol: 'triangle', 'circle' or 'square', filled or outlined. */
 export function marker(ctx, shape, x, y, r, fill) {
   ctx.beginPath();
@@ -25,6 +27,41 @@ export class Minimap {
     this.view = { minX: -400, minZ: -400, size: 800 };
     this.route = null;
     this.lights = null;
+    // The person's destination (M6.9): the pin dropped by a click, and where the pointer is over
+    // the map (a faint pin that follows it), both in world coordinates; null when there is none.
+    this.pin = null;
+    this.hover = null;
+    this.endPoint = { x: 0, z: 0, heading: 0 };
+  }
+
+  /** World (x, z) under a pointer event's client position, into `out`. */
+  toWorld(clientX, clientY, out = { x: 0, z: 0 }) {
+    const box = this.canvas.getBoundingClientRect(), v = this.view;
+    out.x = v.minX + ((clientX - box.left) / box.width) * v.size;
+    out.z = v.minZ + ((clientY - box.top) / box.height) * v.size;
+    return out;
+  }
+
+  drawPin(p, alpha) {
+    const ctx = this.ctx, n = this.canvas.width, v = this.view;
+    const x = ((p.x - v.minX) / v.size) * n, z = ((p.z - v.minZ) / v.size) * n, r = n / 55;
+    ctx.globalAlpha = alpha;
+    // A map pin: a round head on a point, the point on the spot.
+    ctx.beginPath();
+    ctx.moveTo(x, z);
+    ctx.lineTo(x - r * 0.7, z - r * 1.6);
+    ctx.arc(x, z - r * 2, r, Math.PI * 0.8, Math.PI * 0.2);
+    ctx.closePath();
+    ctx.fillStyle = '#3de0ff';
+    ctx.fill();
+    ctx.strokeStyle = '#0b1b20';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, z - r * 2, r * 0.38, 0, Math.PI * 2);
+    ctx.fillStyle = '#0b1b20';
+    ctx.fill();
+    ctx.globalAlpha = 1;
   }
 
   /** Draws the static map for a city world (roads, blocks, parks, buildings, signals). */
@@ -85,15 +122,20 @@ export class Minimap {
   drawRoute() {
     const r = this.route, ctx = this.ctx, n = this.canvas.width, v = this.view;
     ctx.beginPath();
-    for (let i = 0; i < r.xs.length; i++) {
+    // Up to the route's end only: the polyline runs on to the end of its last lane.
+    const last = r.cum.length - 1;
+    let end = 0;
+    while (end < last && r.cum[end] < r.endS) end++;
+    for (let i = 0; i < end; i++) {
       const x = ((r.xs[i] - v.minX) / v.size) * n, z = ((r.zs[i] - v.minZ) / v.size) * n;
       if (i === 0) ctx.moveTo(x, z); else ctx.lineTo(x, z);
     }
+    const p = routePoint(r, r.endS, this.endPoint);
+    ctx.lineTo(((p.x - v.minX) / v.size) * n, ((p.z - v.minZ) / v.size) * n);
     ctx.strokeStyle = '#ff5fd2';
     ctx.lineWidth = 3;
     ctx.stroke();
-    const end = r.xs.length - 1;
-    marker(ctx, 'square', ((r.xs[end] - v.minX) / v.size) * n, ((r.zs[end] - v.minZ) / v.size) * n, n / 80, '#ff5fd2');
+    if (!this.pin) marker(ctx, 'square', ((p.x - v.minX) / v.size) * n, ((p.z - v.minZ) / v.size) * n, n / 80, '#ff5fd2');
   }
 
   /** Copies the static map and draws the camera (position, heading yaw, horizontal half field of view). */
@@ -102,6 +144,8 @@ export class Minimap {
     ctx.drawImage(this.base, 0, 0);
     if (this.route) this.drawRoute();
     if (this.lights) this.drawLights(t);
+    if (this.hover) this.drawPin(this.hover, 0.45);
+    if (this.pin) this.drawPin(this.pin, 1);
     const cx = ((x - v.minX) / v.size) * n, cz = ((z - v.minZ) / v.size) * n;
     const reach = (120 / v.size) * n;
     // yaw 0 looks along -z, which is up on the map.

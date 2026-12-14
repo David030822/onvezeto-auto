@@ -403,6 +403,58 @@ async function reverseChecks(page) {
   else console.log(`reverse: full throttle in R towards a car 12 m behind, stopped about ${gap.toFixed(1)} m from it, "${after.row}", rear camera ${after.rear.frame} images (${after.rear.renderMs} ms render)`);
 }
 
+// Free driving (M6.9): O turns the guardian off, so the throttle held towards a car broken down
+// 12 m ahead brings the car closer than the guardian lets it (no new intervention); O again and
+// the guardian stops the car once more.
+async function overrideChecks(page) {
+  const before = await page.evaluate(() => {
+    const a = window.__app, pick = a.stopCarAhead(12);
+    return { pick, driver: a.driver, manual: a.safety.manual, x: a.car.x, z: a.car.z };
+  });
+  if (before.driver !== 'manual' || !before.pick) { fail(`override: driver ${before.driver}, scene ${JSON.stringify(before.pick)}`); return; }
+  await page.keyboard.press('o');
+  const on = await page.evaluate(() => ({ override: window.__app.override, driver: document.getElementById('st-driver').textContent }));
+  await page.keyboard.down('ArrowUp');
+  const moved = await page.waitForFunction(([x, z]) => Math.hypot(window.__app.car.x - x, window.__app.car.z - z) > 3, [before.x, before.z], { timeout: 120000 }).then(() => true, () => false);
+  await page.keyboard.up('ArrowUp');
+  await page.keyboard.down('ArrowDown');
+  await page.waitForFunction(() => Math.abs(window.__app.car.speed) < 0.05, null, { timeout: 60000 }).catch(() => {});
+  await page.keyboard.up('ArrowDown');
+  const free = await page.evaluate(() => ({ manual: window.__app.safety.manual, x: window.__app.car.x, z: window.__app.car.z }));
+  await page.keyboard.press('o');
+  const off = await page.evaluate(() => window.__app.override);
+  await page.keyboard.down('ArrowUp');
+  const held = await page.waitForFunction((n) => window.__app.safety.manual > n, free.manual, { timeout: 120000 }).then(() => true, () => false);
+  await page.keyboard.up('ArrowUp');
+  const gap = Math.hypot(before.pick.x - free.x, before.pick.z - free.z) - 4.6;
+  if (!on.override || !/szabad/.test(on.driver)) fail(`override: O did not turn free driving on (${JSON.stringify(on)})`);
+  else if (!moved) fail('override: the car did not move with the throttle held');
+  else if (free.manual !== before.manual) fail(`override: the guardian intervened ${free.manual - before.manual} time(s) in free driving`);
+  else if (off || !held) fail(`override: after O again the guardian did not act (override ${off}, intervened ${held})`);
+  else console.log(`override: O let the car drive to ${gap.toFixed(1)} m behind a broken-down car with no intervention; O again and the guardian acted`);
+}
+
+// A destination on the map (M6.9): a click on the minimap drops a pin on the nearest road lane;
+// the route there is planned and drawn, the expert drives it and the sat-nav line counts down.
+// A right click takes the pin away. Run while the expert drives in the traffic (before the
+// guardian's scenes leave the car behind a broken-down one).
+async function pinChecks(page) {
+  for (let k = 0; k < 3 && (await page.evaluate(() => window.__app.driver)) !== 'expert'; k++) await page.keyboard.press('m');
+  const box = await page.locator('#minimap').boundingBox();
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.7);
+  await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.7);
+  const set = await page.evaluate(() => ({ d: { ...window.__app.destination }, route: window.__app.route, driver: window.__app.driver, turn: document.getElementById('st-turn').textContent }));
+  if (!set.d.active || !set.route.final) { fail(`pin: ${JSON.stringify(set)}`); return; }
+  const first = set.d.toGo ?? set.route.length;
+  const closer = await page.waitForFunction((g) => window.__app.destination.toGo !== null && window.__app.destination.toGo < g - 10, first, { timeout: 120000 }).then(() => true, () => false);
+  await page.screenshot({ path: 'shot-pin.png' });
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
+  const cleared = await page.evaluate(() => ({ active: window.__app.destination.active, final: window.__app.route.final }));
+  if (!closer) fail(`pin: the ${set.driver} did not get closer to the pin (${first} m to go)`);
+  else if (cleared.active || cleared.final) fail(`pin: a right click did not take the pin away (${JSON.stringify(cleared)})`);
+  else console.log(`pin: ${set.route.length} m route to the pin (sat-nav "${set.turn}"), the ${set.driver} drove more than 10 m closer; a right click took it away (screenshot shot-pin.png)`);
+}
+
 // The sensor rig (M4.1, #70): both cameras deliver images at up to 10 Hz each while the main view
 // keeps rendering, their depth matches rays cast into the scene, and the car's own body is not in
 // them. Software rendering manages a few frames per second, and the rig captures one camera per
@@ -486,9 +538,11 @@ try {
     await trafficChecks(page);
     await freeCameraChecks(page);
     await gamepadChecks(page);
+    await pinChecks(page);
     await guardianChecks(page);
     await laneChecks(page);
     await reverseChecks(page);
+    await overrideChecks(page);
     await page.close();
 
     // The plain page (M5.6, #95): no cache in a fresh browser, so it loads the weights compiled

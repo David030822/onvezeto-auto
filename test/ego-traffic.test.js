@@ -9,7 +9,7 @@ import { layoutMarkings } from '../src/world/markings.js';
 import { TrafficLights } from '../src/sim/lights.js';
 import { Traffic } from '../src/sim/traffic.js';
 import { Pedestrians } from '../src/sim/pedestrians.js';
-import { RoutePlanner, buildRoute } from '../src/sim/route.js';
+import { RoutePlanner, buildRoute, planRoute } from '../src/sim/route.js';
 import { ExpertDriver } from '../src/sim/expert.js';
 import { Vehicle, STEP } from '../src/sim/vehicle.js';
 import { CAR } from '../src/sim/car-dims.js';
@@ -131,4 +131,30 @@ test('an external ego car gets the expert\'s acceleration as its label, and the 
   console.log(`  driven by the label: stopped ${gap.toFixed(2)} m before the zebra, speed ${vehicle.speed.toFixed(3)} m/s`);
   assert.ok(vehicle.speed < 0.1, 'standing');
   assert.ok(gap > 0 && gap < 5, `${gap.toFixed(2)} m before it`);
+});
+
+// A destination picked on the map (M6.9): with the traffic driving the ego car, the IDM stops it
+// on the pin as at a stop line, among 30 cars and the lights.
+test('seed 2026, in traffic: the ego car stops on a picked destination', () => {
+  const seed = 2026, city = generateCity(seed), graph = buildLaneGraph(city);
+  const { crossings } = layoutMarkings(city);
+  const lights = new TrafficLights(city, graph);
+  const near = nearestLane(graph, 0, 0, 'road');
+  const p = pointAt(graph.lanes[near.lane], near.s);
+  const vehicle = new Vehicle({ x: p.x, z: p.z, heading: p.heading });
+  const planner = new RoutePlanner(graph, seed);
+  const to = planner.destination(near.lane, near.s);
+  const expert = new ExpertDriver(graph, planner);
+  expert.start(planRoute(graph, near.lane, near.s, to.lane, to.s), { final: true });
+  const traffic = new Traffic(graph, lights, seed, { count: 30, ego: { vehicle, expert } });
+  traffic.setEgoDriven(true);
+  traffic.setPeople(new Pedestrians(city, crossings, lights, seed, { count: 0 }));
+  let t = 0;
+  for (; t < 300 && !(expert.toGo < 3 && vehicle.speed < 0.1); t += STEP) traffic.step(t + STEP);
+  for (let i = 0; i < 5 / STEP; i++) { t += STEP; traffic.step(t); }
+  const end = pointAt(graph.lanes[to.lane], to.s), miss = Math.hypot(vehicle.x - end.x, vehicle.z - end.z);
+  console.log(`  ${expert.route.length.toFixed(0)} m, stopped ${miss.toFixed(2)} m from the pin after ${t.toFixed(0)} s, ${expert.trips} trip`);
+  assert.equal(expert.trips, 1);
+  assert.ok(vehicle.speed < 0.1, 'standing');
+  assert.ok(miss < 3, `${miss.toFixed(2)} m from the pin`);
 });
