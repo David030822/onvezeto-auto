@@ -8,7 +8,7 @@
 // strings, so the frame loop allocates nothing.
 
 /** Hungarian names of the layer's causes (safety.js out.cause). */
-export const CAUSES = Object.freeze({ obstacle: 'akadály', car: 'autó', pedestrian: 'gyalogos', red: 'piros lámpa', lane: 'sávvonal', signal: 'lámpás csomópont' });
+export const CAUSES = Object.freeze({ obstacle: 'akadály', car: 'autó', pedestrian: 'gyalogos', red: 'piros lámpa', lane: 'sávvonal', signal: 'lámpás csomópont', takeover: 'letért a sávról', rescue: 'letért a sávról' });
 const NOW = Object.freeze({
   brake: 'Vészfékezés',
   red: 'Piros lámpa: megállítom az autót',
@@ -18,6 +18,7 @@ const NOW = Object.freeze({
   lane: 'Sávtartás: visszakormányzok a sávba',
   rear: 'Tolatás: akadály mögöttünk',
   signal: 'Lámpás csomópont: még nem láttam zöldet',
+  takeover: 'Biztonsági vezető: visszaviszem a sávba',
 });
 
 // Standing, held by the guardian while the throttle is down.
@@ -28,6 +29,7 @@ const HOLD = Object.freeze({
   pedestrian: 'Állok: gyalogos előttünk',
   rear: 'Állok: akadály mögöttünk',
   signal: 'Lámpás csomópont: zöldre várok',
+  takeover: 'Biztonsági vezető: átvettem a kormányt',
 });
 
 export const GUARD_LOG = Object.freeze({ rows: 4, fadeAfter: 8, hideAfter: 20, holdNow: 0.4, standing: 0.5 });
@@ -36,9 +38,11 @@ export const GUARD_LOG = Object.freeze({ rows: 4, fadeAfter: 8, hideAfter: 20, h
 export function entryText(e) {
   const t = Math.max(0, Math.floor(e.t)), mm = String(Math.floor(t / 60)).padStart(2, '0'), ss = String(t % 60).padStart(2, '0');
   const who = e.driver === 'manual' ? 'kézi' : e.driver === 'net' ? 'háló' : '';
-  const what = e.brake ? 'vészfék' : e.cause === 'red' ? 'megállás' : e.cause === 'lane' ? 'sávtartás' : 'lassítás';
-  // A lane nudge (M6.4) names the lane's edge (a line or the kerb) and the distance left to it.
-  const cause = e.cause === 'lane' ? (e.side < 0 ? 'bal sávszél' : 'jobb sávszél') : CAUSES[e.cause] || 'akadály';
+  const what = e.brake ? 'vészfék' : e.cause === 'red' ? 'megállás' : e.cause === 'lane' ? 'sávtartás'
+    : e.cause === 'takeover' ? 'átvétel' : e.cause === 'rescue' ? 'visszahelyezés' : 'lassítás';
+  // A lane nudge (M6.4) names the lane's edge (a line or the kerb) and the distance left to it;
+  // the network's safety driver and rescues (M6.9) how far off the route the car was.
+  const cause = e.cause === 'lane' ? (e.side < 0 ? 'bal sávszél' : 'jobb sávszél') : e.cause === 'rescue' && e.stall ? 'elakadt' : CAUSES[e.cause] || 'akadály';
   const where = `${cause}${e.rear ? ' hátul' : ''}${Number.isFinite(e.distance) ? ` ${e.distance.toFixed(1).replace('.', ',')} m` : ''}`;
   const kmh = Number.isFinite(e.speed) ? ` · ${Math.round(e.speed * 3.6)} km/h` : '';
   return `${mm}:${ss} · ${who ? `${who} · ` : ''}${what} · ${where}${kmh}`;

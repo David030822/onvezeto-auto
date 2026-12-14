@@ -46,13 +46,19 @@ export class ExpertDriver {
     this.steerAngle = 0;              // rad at the wheels, the other label
     this.trips = 0;
     this.tripEnds = [];               // route distances where a finished trip handed over to the next
+    this.final = false;               // a destination the person picked on the map (M6.9): no next trip, the car stops there
     this.proj = { s: 0, lateral: 0 };
     this.look = { x: 0, z: 0, heading: 0 };
   }
 
-  /** Starts on a route; the car should stand on its start point. */
-  start(route) {
+  /**
+   * Starts on a route; the car should stand on its start point. `final`: the route ends at a
+   * destination the person picked (M6.9): no next trip is joined on, and the speed profile comes
+   * down to standing at its end.
+   */
+  start(route, { final = false } = {}) {
     this.route = route;
+    this.final = final;
     this.s = route.startS;
     this.trips = 1;
     this.tripEnds.length = 0;
@@ -84,6 +90,8 @@ export class ExpertDriver {
       const k = Math.abs(dh) / 4;
       v[i] = k > 1e-6 ? Math.min(cap, Math.sqrt(o.lateralAccel / k)) : cap;
     }
+    // A destination (M6.9): standing at the route's end, braking for it as for a curve.
+    if (this.final) for (let i = 0; i < n; i++) if (i * step >= r.endS) v[i] = 0;
     for (let i = n - 2; i >= 0; i--) v[i] = Math.min(v[i], Math.sqrt(v[i + 1] * v[i + 1] + 2 * o.brakeAccel * step));
     this.profile = v;
   }
@@ -92,6 +100,9 @@ export class ExpertDriver {
     const v = this.profile, i = Math.max(0, Math.min(v.length - 1, Math.floor(s / this.o.profileStep)));
     return v[i];
   }
+
+  /** Metres left to a picked destination (M6.9), Infinity on endless trips. */
+  get toGo() { return this.final ? Math.max(0, this.route.endS - this.s) : Infinity; }
 
   /** Controls for the car's current state ({ x, z, heading, speed }). */
   update(car, dt = STEP) {
@@ -102,7 +113,7 @@ export class ExpertDriver {
     projectOnRoute(r, car.x, car.z, this.s, this.proj);
     this.s = this.proj.s;
     this.lateral = this.proj.lateral;
-    if (r.endS - this.s < o.extendBefore) {
+    if (!this.final && r.endS - this.s < o.extendBefore) {
       const next = this.planner.next(r.to.lane, r.to.s);
       this.tripEnds.push(r.endS);
       this.route = joinRoutes(this.graph, r, next);
