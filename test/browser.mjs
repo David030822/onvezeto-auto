@@ -425,6 +425,11 @@ async function overrideChecks(page) {
   await page.waitForFunction(() => Math.abs(window.__app.car.speed) < 0.05, null, { timeout: 60000 }).catch(() => {});
   await page.keyboard.up('ArrowDown');
   const free = await page.evaluate(() => ({ manual: window.__app.safety.manual, x: window.__app.car.x, z: window.__app.car.z }));
+  // The guardian sees the car ahead through the wide camera's grid. On a slow CI runner that
+  // camera delivers a frame every ten seconds or so, so wait for two fresh frames from where the
+  // car now stands before the throttle goes down, or the guardian acts on a grid from metres back.
+  const wf = await page.evaluate(() => window.__app.sensors.wide.frame);
+  await page.waitForFunction((n) => window.__app.sensors.wide.frame >= n + 2, wf, { timeout: 60000 }).catch(() => {});
   await page.keyboard.press('o');
   const off = await page.evaluate(() => window.__app.override);
   await page.keyboard.down('ArrowUp');
