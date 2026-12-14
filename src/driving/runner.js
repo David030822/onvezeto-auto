@@ -70,6 +70,9 @@ export class DrivingRunner {
 
   async load(weights) { await this._ask({ type: 'load', weights }); this.ready = true; }
 
+  /** Stops the worker (before a retrain starts a new one). */
+  close() { this.worker.terminate(); this.ready = false; }
+
   /**
    * Sends one input vector, written by `fill(buffer)`, unless the worker is busy.
    * @returns {boolean} whether it was sent

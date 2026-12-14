@@ -273,7 +273,7 @@ Measured rates applied to the planned workloads. Data collection is still a gues
 | Driving training | 6,000 frames × 15 epochs | **32 s** on one thread (about 9 s on 4 workers, by the same scaling); M5.3 in the container: 4,304 rows (3,200 samples, turns three times) × 15 epochs in 42 s in the worker, 1,540 rows/s | about half a minute |
 | RGB-D capture | 256 × 160, two passes | **1.1 ms** per frame under load, **2.0 ms** in the city | not estimated |
 | Data collection | 1,200 labelled views (perception), ~4,000 expert frames | perception: **100 s** for 1,200 views on the container's software GPU (83 ms per view), not yet measured on the Mac, where a capture is 2.0 ms instead of about 60; expert demonstrations (M5.2, #91): **77 ms per sample** in the container (wide-camera capture 70 ms, grid 4 ms), so about 5 min for 4,000; the simulation alone records 770 samples/s in Node; Mac not yet measured (about 6 ms per sample expected from its 2 ms capture) | 30–60 s |
-| **First load in total** | | **about 1–1.5 minutes** with 4 workers and the 30–60 s guess for collection | 1–3 minutes |
+| **First load in total** | | **about 1–1.5 minutes** with 4 workers and the 30–60 s guess for collection; since M5.6 the page starts from bundled weights at once, and the whole training run ("Tanítás újra", `#train`, `npm run pretrain`) took **57 min** in the container: perception 316 s, 4,000 demonstrations with perception running 1,286 s (0.32 s each), driving 43 s, DAgger drive 1,698 s (2,000 states), retraining 69 s; Mac not yet measured | 1–3 minutes |
 
 **Sizes confirmed.** The perception candidate (12/24 filters) and the driving candidate stay.
 One correction: one worker at 97 ms per frame gives exactly 10 Hz with nothing to spare, so
@@ -370,6 +370,12 @@ about 500 s), on trips the demonstrations did not drive:
 
 On seed 1 the network trained on demonstrations alone never pulled away from standing (in traffic
 the expert stands a lot, and standing predicts standing); the round's own states taught it to.
+M5.6 (#95), 2026-12-13: weights between visits. The page drives at once from weights compiled
+into the bundle by `npm run pretrain` (seed 2026: perception accuracy 91.7% on 21,408 patches;
+driving trained on 6,000 rows including 2,000 DAgger states, validation steering error 0.058 and
+target speed error 0.92 m/s); `#train` or the "Tanítás újra" button retrains everything and
+keeps the result in IndexedDB, which a reload prefers. A set of another `WEIGHTS_VERSION` or
+another shape is ignored. Both networks take 210 KB as float32 in base64.
 M5.5 (#94), the safety layer (`src/safety/`), 2026-12-13 in the container. It counts depth points
 between 0.3 and 1.9 m high in 0.25 m cells, sweeps a band 0.2 m wider than the car each side along
 the wheels' arc (curvature under 1/50 m is lane keeping and is taken off; at most a quarter turn,

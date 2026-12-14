@@ -50,6 +50,9 @@ import drivingWorkerCode from 'worker:./driving/worker.js';
 import { splitByStretch, packDriving, mergeDemos, DRIVING_TRAINING, DAGGER } from './train/driving.js';
 import { SPEED_SCALE } from './driving/net.js';
 import { SafetyLayer, ObstacleGrid } from './safety/safety.js';
+import { WeightCache, indexedDbStore, encodeWeights, decodeWeights, whyUnusable, paramSizes, WEIGHTS_VERSION } from './train/cache.js';
+import { drivingNet } from './driving/net.js';
+import bundledWeights from './weights/bundled.js';
 import { mulberry32 } from './noise.js';
 import { CLASSES } from './perception/classes.js';
 
@@ -76,6 +79,14 @@ const DATASET_RUN = /dataset/.test(hash);               // collect the perceptio
 const DEMOS_RUN = /demos/.test(hash);                   // record the expert's demonstrations and report them (M5.2)
 const SYNC_READ = /syncread/.test(hash);
 const AI_PANEL = /(^#|[#-])ai($|-)/.test(hash);           // open the "what the AI sees" panel at start (M4.7; also the I key)
+// M5.6 (#95): #train on its own is the whole training run (perception, demonstrations, driving,
+// one DAgger round), the one the "Tanítás újra" button starts; it caches the result. With another
+// run (#train-drive, #perception, ...) it trains perception only, as before. The plain page drives
+// with stored weights: the cache, else the bundled ones; #nocache skips the cache.
+const LEARN = TRAIN && !(SCORE || DATASET_RUN || DEMOS_RUN || DRIVE_RUN || DAGGER_RUN);
+const STORED = !TRAIN && !(SCORE || DATASET_RUN || DEMOS_RUN || DRIVE_RUN || DAGGER_RUN);
+const NOCACHE = /nocache/.test(hash);
+const EXPERT = /expert/.test(hash);                     // start with the expert at the wheel even with stored weights
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
@@ -474,7 +485,9 @@ async function start() {
   placeSensors();
   if (DATASET_RUN) { await runDataset(); return; }
   if (DEMOS_RUN && rig) { if (TRAIN) await runTraining(); await runDemos(); return; }
-  if (TRAIN && rig) await runTraining();
+  if (LEARN && rig) await runLearning();
+  else if (TRAIN && rig) await runTraining();
+  const stored = STORED && rig ? await loadStoredWeights() : false;
   if ((DRIVE_RUN || DAGGER_RUN) && rig) {
     await runDemos();
     await runDrivingTraining();
@@ -482,9 +495,12 @@ async function start() {
   }
   if (SCORE && rig) { await runPerceptionScore(); return; }
   setView('chase');
-  if ((DRIVE_RUN || DAGGER_RUN) && driving) setDriver('net');              // after the scored drive, the network keeps driving
+  if ((((DRIVE_RUN || DAGGER_RUN || LEARN) && driving) || stored) && !EXPERT) setDriver('net');   // after training or a scored drive, the network drives
   if (AI_PANEL) setAiPanel(true);
   $('st-seed').textContent = String(seed);
+  showWeights();
+  $('retrain').disabled = !rig;
+  $('retrain').onclick = () => retrain().then(showWeights);
   progress('Kész', '', 1);
   $('loading').hidden = true;
   last = performance.now();
@@ -568,6 +584,7 @@ async function runTraining() {
   state.phase = 'collect';
   const views = QUICK ? DATASET.quickViews : DATASET.views;
   const epochs = QUICK ? TRAINING.quickEpochs : TRAINING.epochs;
+  if (runner) runner.close();                              // retraining starts from fresh workers
   runner = new PerceptionRunner(perceptionWorkerCode, rig.names);
   runner.onError = (err) => { console.error(err); state.perception.error = String(err.message || err); };
   const net = perceptionNet(mulberry32(seed));
@@ -591,13 +608,22 @@ async function runTraining() {
   const { weights, report } = await trainPerception(ctx, runner, { seed, views, epochs, net });
   if (ticking) { ticking = false; tickMs += performance.now() - tickStart; }
   report.mainFpsWhileTraining = +((ticks * 1000) / Math.max(1, tickMs)).toFixed(1);
+  await attachPerception(weights);
+  state.perceptionWeights = weights;
+  state.perception = { report: summarise(report), live: {} };
+  state.phase = 'world';
+}
+/** Loads perception weights into the runner (made if there is none) and feeds the tracker from it. */
+async function attachPerception(weights) {
+  if (!runner) {
+    runner = new PerceptionRunner(perceptionWorkerCode, rig.names);
+    runner.onError = (err) => { console.error(err); state.perception.error = String(err.message || err); };
+  }
   runner.onDetections = (name, hits, lane) => {
     tracker.update(hits, lane.pose.t);
     if (state.aiPanel.open) aiView.drawHits(name, hits);
   };
   await runner.load(weights);
-  state.perception = { report: summarise(report), live: {} };
-  state.phase = 'world';
 }
 function summarise(r) {
   const pct = (v) => (v === null ? null : Math.round(v * 1000) / 10);
@@ -737,7 +763,7 @@ async function runDemos() {
     groundSeen: +(meanChannel(r, CH.ground)).toFixed(3), paintSeen: +(meanChannel(r, CH.paint)).toFixed(4),
   };
   progress('Kész', `${r.count} minta`, 1);
-  if (!DRIVE_RUN && !DAGGER_RUN) state.phase = 'done';
+  if (DEMOS_RUN) state.phase = 'done';
 }
 // Training the driving network (M5.3, #92) in a worker on the demonstrations just recorded, with
 // whole 20 s stretches held out for validation (train/driving.js).
@@ -895,17 +921,98 @@ function expertSpeedLabel() {
 async function runDagger() {
   await runDrive();
   const before = state.drive;
-  const count = QUICK ? 200 : DAGGER.samples;
-  const rec = new DemoRecorder({ seed: seed + 1, capacity: count, inputSize: INPUT_SIZE, demo: DAGGER.demo,
-    observe: (ctx, out, offset) => out.set(driving.inputs, offset) });   // the vector the network just answered
-  await runDrive(QUICK ? 120 : DAGGER.maxSeconds, { rec, trips: DAGGER_TRIPS });
-  const collect = state.drive, added = rec.result();
-  state.demoData = mergeDemos(state.demoData, added);
+  const collect = await daggerCollect();
   const first = state.drivingTraining;
   await runDrivingTraining();
   await runDrive();
-  state.dagger = { before, collect: { ...collect, samples: added.count }, after: state.drive, trainingBefore: first, trainingAfter: state.drivingTraining };
+  state.dagger = { before, collect, after: state.drive, trainingBefore: first, trainingAfter: state.drivingTraining };
 }
+// The DAgger drive: the network drives while the expert labels its states; merged into the demonstrations.
+async function daggerCollect(seconds = QUICK ? 120 : DAGGER.maxSeconds) {
+  const count = QUICK ? 200 : DAGGER.samples;
+  const rec = new DemoRecorder({ seed: seed + 1, capacity: count, inputSize: INPUT_SIZE, demo: DAGGER.demo,
+    observe: (ctx, out, offset) => out.set(driving.inputs, offset) });   // the vector the network just answered
+  await runDrive(seconds, { rec, trips: DAGGER_TRIPS });
+  const added = rec.result();
+  state.demoData = mergeDemos(state.demoData, added);
+  return { ...state.drive, samples: added.count };
+}
+
+// The whole training run (M5.6, #95): what #train and the "Tanítás újra" button do. Perception
+// first (so the demonstrations carry tracks, light state and lead gap), then the expert's
+// demonstrations in traffic, the driving network, and one DAgger round without the scored drives
+// around it. The result goes to the cache; `npm run pretrain` takes it from state.learnedSet.
+const cache = new WeightCache(NOCACHE ? null : indexedDbStore());
+async function runLearning() {
+  const t0 = performance.now(), times = {};
+  let t = t0;
+  const lap = (k) => { const n = performance.now(); times[k] = +((n - t) / 1000).toFixed(1); t = n; };
+  await runTraining(); lap('perception');
+  await runDemos(); lap('demonstrations');
+  await runDrivingTraining(); lap('driving');
+  const collect = await daggerCollect(QUICK ? 20 : DAGGER.maxSeconds); lap('daggerDrive');   // quick: a short round, for the tests
+  await runDrivingTraining(); lap('daggerTraining');
+  const p = state.perception.report, rounds = p.rounds;
+  const set = {
+    version: WEIGHTS_VERSION, seed, created: new Date().toISOString(), quick: QUICK,
+    networks: { perception: encodeWeights(state.perceptionWeights), driving: encodeWeights(state.drivingWeights) },
+    report: {
+      perception: { views: p.views, samples: rounds[rounds.length - 1].samples, accuracy: rounds[rounds.length - 1].accuracy },
+      driving: { samples: state.drivingTraining.trainSamples + state.drivingTraining.validationSamples, daggerSamples: collect.samples, validation: state.drivingTraining.validation },
+      seconds: +((performance.now() - t0) / 1000).toFixed(1), times,
+    },
+  };
+  progress('Mentés', 'A súlyok a böngészőbe kerülnek', 1);
+  const cached = await cache.save(set);
+  state.learnedSet = set;
+  state.learned = { ...set.report, cached };
+  state.weights = { source: 'trained', version: WEIGHTS_VERSION, created: set.created, cached };
+}
+
+// The plain page (M5.6): weights from the cache, else the bundled ones (npm run pretrain), each
+// only if its version and the networks' shapes fit; otherwise the expert drives and the button
+// offers training.
+async function loadStoredWeights() {
+  const nets = { perception: perceptionNet(mulberry32(1)), driving: drivingNet(mulberry32(1)) };
+  const specs = {}, sizes = {};
+  for (const k in nets) { specs[k] = nets[k].spec(); sizes[k] = paramSizes(nets[k]); }
+  progress('Hálók betöltése', 'Mentett súlyok keresése', 0.9);
+  let set = await cache.load(specs, sizes), source = 'cache', bundled = null;
+  const cached = cache.why;
+  if (!set) {
+    bundled = whyUnusable(bundledWeights, specs, sizes);
+    if (!bundled) { set = bundledWeights; source = 'bundled'; }
+  }
+  state.weights = { source: set ? source : 'none', cache: cached, bundled, version: WEIGHTS_VERSION, created: set ? set.created : null, report: set ? set.report : null };
+  if (!set) return false;
+  state.perception = { report: null, live: {}, source };
+  await attachPerception(decodeWeights(set.networks.perception));
+  state.perceptionWeights = decodeWeights(set.networks.perception);
+  driving = driving || new DrivingRunner(drivingWorkerCode);
+  await driving.load(decodeWeights(set.networks.driving));
+  return true;
+}
+
+const WEIGHT_SOURCES = { cache: 'mentett', bundled: 'beépített', trained: 'most tanított', none: 'nincsenek' };
+function showWeights() { $('st-weights').textContent = state.weights ? WEIGHT_SOURCES[state.weights.source] : '–'; }
+// "Tanítás újra": the whole training run on the live page, then the new networks drive.
+async function retrain() {
+  if (state.phase !== 'run' || !rig) return;
+  state.phase = 'world';                                   // the frame loop idles meanwhile
+  $('loading').hidden = false;
+  try {
+    await runLearning();
+  } catch (err) {
+    console.error(err);
+    state.learnError = String(err && err.message ? err.message : err);
+  }
+  setDriver(driving && driving.ready ? 'net' : 'expert');
+  progress('Kész', '', 1);
+  $('loading').hidden = true;
+  last = performance.now();
+  state.phase = 'run';
+}
+state.retrain = retrain;
 
 state.trainDriving = (o) => runDrivingTraining(o).then(() => state.drivingTraining);
 state.scoreDrive = (seconds) => (driving && driving.ready ? runDrive(seconds).then(() => state.drive) : null);

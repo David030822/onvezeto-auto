@@ -70,7 +70,9 @@
   #bench th:first-child { text-align: left; }
   #bench thead th { color: var(--muted); font-weight: 500; font-size: 12px; vertical-align: bottom; }
   #bench button { font: 500 13px/1 var(--body); color: var(--panel-solid); background: var(--accent); border: 0; border-radius: 4px; padding: 9px 14px; cursor: pointer; }
-  #bench button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  #retrain { margin-top: 12px; font: 500 13px/1 var(--body); color: var(--panel-solid); background: var(--accent); border: 0; border-radius: 4px; padding: 9px 14px; cursor: pointer; }
+  #retrain:disabled { opacity: 0.5; cursor: default; }
+  #retrain:focus-visible, #bench button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
   #bench .stats { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
   @media (prefers-reduced-motion: reduce) { #load-bar { transition: none; } }
   @media (max-width: 760px) { #hint { display: none; } .stats dd { font-size: 19px; } }
@@ -82,7 +84,7 @@
 
 <section class="panel" id="status" aria-label="Állapot">
   <h1>Önvezető autó</h1>
-  <p class="lead">Egy autó vezeti magát egy generált városban. Saját, a böngészőben tanított neurális hálók látnak és vezetnek. Készül: a város áll, az autót egyelőre egy szakértő program vezeti a sávtérkép alapján; a neurális hálók a következő lépésekben veszik át.</p>
+  <p class="lead">Egy autó vezeti magát egy generált városban. Saját, a böngészőben tanított neurális hálók látnak és vezetnek; alattuk egy biztonsági réteg fékez, ha kell. M: szakértő, kézi vagy háló vezet.</p>
   <dl class="stats">
     <div><dt>Világ</dt><dd id="st-seed">–</dd></div>
     <div><dt>Kép/mp</dt><dd id="st-fps">–</dd></div>
@@ -99,7 +101,9 @@
     <div><dt>Ütközés / piros / veszély</dt><dd id="st-events">–</dd></div>
     <div><dt>Háztömb</dt><dd id="st-blocks">–</dd></div>
     <div><dt>Épület</dt><dd id="st-buildings">–</dd></div>
+    <div><dt>Hálók</dt><dd id="st-weights">–</dd></div>
   </dl>
+  <button type="button" id="retrain">Tanítás újra</button>
 </section>
 
 <p class="panel" id="hint">Az autó magát vezeti · M: kézi vezetés · C: nézet · K: sávok · másik város: #w123</p>
@@ -130,7 +134,7 @@
     <h1 id="load-title">Indítás</h1>
     <div class="bar"><div id="load-bar"></div></div>
     <p id="load-detail">&nbsp;</p>
-    <p>Később itt tanulnak a hálók: a szimulátor nézeteket renderel, maga címkézi fel őket, és a hálók ebből tanulnak.</p>
+    <p>Itt tanulnak a hálók: a szimulátor nézeteket renderel és maga címkézi fel őket, a szakértő program vezetését rögzíti, a háló pedig ebből tanul vezetni.</p>
   </div>
 </div>
 
