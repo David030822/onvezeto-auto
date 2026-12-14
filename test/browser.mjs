@@ -460,7 +460,9 @@ async function xrChecks() {
   if (!ready) { fail('xr: no run phase with the VR button'); await page.close(); return; }
   const shown = await page.evaluate(() => [!document.getElementById('xr').hidden, !document.getElementById('xr-slow').hidden]);
   const wide0 = await page.evaluate(() => { const w = window.__app.perception.live.wide; return w ? w.done : 0; });
-  await page.click('#xr');
+  // The button's own click handler (as for leaving below): with the web fonts blocked the panel
+  // runs taller and the button can sit below the 760 px test window.
+  await page.evaluate(() => document.getElementById('xr').click());
   const started = await page.waitForFunction(() => window.__app.xr.frames > 10, null, { timeout: 60000 }).then(() => true, () => false);
   let vmax = 0, vmin = 1, vtop = 0, ytop = 0, speedTop = 0;
   const t0 = Date.now();
