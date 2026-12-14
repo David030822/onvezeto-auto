@@ -38,7 +38,7 @@ export class TrafficMesh {
   update(agents, parked = []) {
     let n = 0;
     for (const a of agents) {
-      if (a.ego) continue;
+      if (a.ego || a.bike) continue;              // cyclists have their own mesh (bike-mesh.js)
       n = this.place(n, a.vehicle.x, 0, a.vehicle.z, a.vehicle.heading, a.vehicle.steer, a.spin, a.record.color);
     }
     for (const p of parked) n = this.place(n, p.x, p.y, p.z, p.heading, 0, 0, p.color);
