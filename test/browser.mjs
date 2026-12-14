@@ -349,6 +349,23 @@ async function guardianChecks(page) {
   else console.log(`guardian log: "${row}", counter ${hud.counter}`);
 }
 
+// The lane-departure nudge (M6.4, #107): a slow drift towards the line on the left with the hands
+// off the wheel, driven in 0.1 s steps with a synchronous wide image each (__app.driftTest). The
+// same drift without the nudge goes over the line; with it the wheel stays inside, and the nudge
+// is logged as an intervention.
+async function laneChecks(page) {
+  const off = await page.evaluate(() => window.__app.driftTest({ keep: false }));
+  const on = await page.evaluate(() => window.__app.driftTest({ keep: true }));
+  const kerb = await page.evaluate(() => window.__app.driftTest({ keep: true, side: 1 }));
+  const row = await page.evaluate(() => window.__app.guardLog().rows.find((r) => r.includes('sávtartás')) || '');
+  if (off.error || on.error || kerb.error) fail(`lane keeping: ${JSON.stringify({ off, on, kerb })}`);
+  else if (!(off.over > 0.3)) fail(`lane keeping: without the nudge the drift should cross the line (${JSON.stringify(off)})`);
+  else if (!(on.over < 0 && on.nudges >= 1)) fail(`lane keeping: with the nudge a wheel went ${on.over} m over the line (${JSON.stringify(on)})`);
+  else if (!(kerb.over < 0 && kerb.nudges >= 1)) fail(`lane keeping: towards the kerb a wheel went ${kerb.over} m over the lane's edge (${JSON.stringify(kerb)})`);
+  else if (!/^\d\d:\d\d · kézi · sávtartás · (bal|jobb) sávszél/.test(row)) fail(`lane keeping: no log row (${row})`);
+  else console.log(`lane keeping: a 1.7° drift at 40 km/h went ${off.over} m over the line without the nudge; with it the wheel stayed ${-on.over} m inside (nudge at most ${on.maxNudge} of lock), and ${-kerb.over} m off the kerb; "${row}", ${on.observeMs} ms per image`);
+}
+
 // The sensor rig (M4.1, #70): both cameras deliver images at up to 10 Hz each while the main view
 // keeps rendering, their depth matches rays cast into the scene, and the car's own body is not in
 // them. Software rendering manages a few frames per second, and the rig captures one camera per
@@ -433,6 +450,7 @@ try {
     await freeCameraChecks(page);
     await gamepadChecks(page);
     await guardianChecks(page);
+    await laneChecks(page);
     await page.close();
 
     // The plain page (M5.6, #95): no cache in a fresh browser, so it loads the weights compiled

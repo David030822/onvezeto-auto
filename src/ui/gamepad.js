@@ -1,9 +1,10 @@
 // Gamepad control (M6.6, #109) through the browser's Gamepad API, next to the keyboard
 // (drive-keys.js): left stick steers, the right trigger is the throttle, the left trigger the
-// brake, the shoulder buttons move the gear selector (R · N · D) and three face buttons do what
-// M, C and I do on the keyboard. The stick is analogue; its full travel is the same speed-eased
-// lock a steering key gives (drive-keys.js), so a full deflection at 50 km/h is a firm turn, not
-// a spin, and half a deflection half of that.
+// brake, the shoulder buttons move the gear selector (R · N · D), three face buttons do what
+// M, C and I do on the keyboard, and the d-pad's ◀ / ▶ are the indicators (Q / E, M6.4). The
+// stick is analogue; its full travel is the same speed-eased lock a steering key gives
+// (drive-keys.js), so a full deflection at 50 km/h is a firm turn, not a spin, and half a
+// deflection half of that.
 // Whichever was touched last drives: a stick or trigger moved takes over from the keys, a key
 // pressed gives it back. Standard mapping (https://w3c.github.io/gamepad/#remapping).
 // No allocation per frame.
@@ -11,7 +12,7 @@ export const PAD = Object.freeze({
   deadZone: 0.12,        // stick travel ignored around the centre (worn sticks rest off centre)
   trigger: 0.04,         // trigger travel ignored
   // Standard-mapping button indices.
-  buttons: { throttle: 7, brake: 6, gearUp: 5, gearDown: 4, driver: 3, view: 2, ai: 1 },
+  buttons: { throttle: 7, brake: 6, gearUp: 5, gearDown: 4, driver: 3, view: 2, ai: 1, left: 14, right: 15 },
   axis: 0,               // left stick, horizontal
   maxLateral: 7.5,       // m/s², as drive-keys.js
 });
@@ -39,7 +40,7 @@ export class GamepadInput {
     this.connected = false;
     this.active = false;              // the pad drives (it was touched after the last key)
     this.steer = 0; this.throttle = 0; this.brake = 0;
-    this.onButton = null;             // (name) on a press of gearUp, gearDown, driver, view, ai
+    this.onButton = null;             // (name) on a press of gearUp, gearDown, driver, view, ai, left, right
     this._was = new Uint8Array(32);
     this.controls = { steer: 0, throttle: 0, brake: 0, reverse: false };
   }

@@ -424,7 +424,19 @@ read from a cross street's head or a pedestrian signal while ours was red. A red
 person is let go, logged. Node tests with the throttle floored from 50 km/h: no head seen, bumper
 0.97 m before the line, free at green; seen green once at 25 m, through. The quick browser run of
 the red scene (3 runs, seed 2026): 2 red runs before the post matching, 0 after, all three
-standing (bumper 1.0–7.9 m before the line). `#nosignals` turns it off.
+standing (bumper 1.0–7.9 m before the line). `#nosignals` turns it off. M6.4 (#107): the
+lane-departure nudge (`src/safety/lane-keep.js`). From each wide image it takes the flat, bright
+points (the grid's paint test) and the points just above the road (the 15 cm kerb) within 3–15 m
+ahead, at 5 cm across the car, and fits the lane's edge on either side per metre (a straight line,
+or a bend once it is seen over 7 m). Stop lines and zebras are skipped. When the front wheel on
+the person's own arc would come within 15 cm of an edge in under 1.5 s, above 29 km/h, it adds a
+steering correction that turns the car back into the lane: at most 10% of the lock and 1.5 m/s²
+sideways. It stays out while an indicator is on (Q / E, the pad's ◀ / ▶, 10 s) and while the
+person steers towards the edge (6% of the lock or more), and a key's steer is larger than the cap
+at any speed. Browser check (`__app.driftTest`, seed 2026): a 1.7° drift at 40 km/h with the
+hands off goes 0.8 m over the centre line without it; with it the wheel stays 0.53 m inside (one
+nudge, at most 2% of the lock), and 0.35 m off the kerb on the other side. The line fit costs
+0.2–0.4 ms per image in the cloud container.
 
 **M7 — Polish.** WebXR cockpit mode, day and night, more classes (cyclists, signs),
 documentation, a hosted demo.

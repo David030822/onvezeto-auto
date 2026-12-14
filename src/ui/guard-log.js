@@ -8,13 +8,14 @@
 // strings, so the frame loop allocates nothing.
 
 /** Hungarian names of the layer's causes (safety.js out.cause). */
-export const CAUSES = Object.freeze({ obstacle: 'akadály', car: 'autó', pedestrian: 'gyalogos', red: 'piros lámpa', signal: 'lámpás csomópont' });
+export const CAUSES = Object.freeze({ obstacle: 'akadály', car: 'autó', pedestrian: 'gyalogos', red: 'piros lámpa', lane: 'sávvonal', signal: 'lámpás csomópont' });
 const NOW = Object.freeze({
   brake: 'Vészfékezés',
   red: 'Piros lámpa: megállítom az autót',
   obstacle: 'Lassítok: akadály az úton',
   car: 'Lassítok: autó előttünk',
   pedestrian: 'Lassítok: gyalogos előttünk',
+  lane: 'Sávtartás: visszakormányzok a sávba',
   signal: 'Lámpás csomópont: még nem láttam zöldet',
 });
 
@@ -33,8 +34,10 @@ export const GUARD_LOG = Object.freeze({ rows: 4, fadeAfter: 8, hideAfter: 20, h
 export function entryText(e) {
   const t = Math.max(0, Math.floor(e.t)), mm = String(Math.floor(t / 60)).padStart(2, '0'), ss = String(t % 60).padStart(2, '0');
   const who = e.driver === 'manual' ? 'kézi' : e.driver === 'net' ? 'háló' : '';
-  const what = e.gaveUp ? 'nem látom a lámpát, továbbengedem' : e.brake ? 'vészfék' : e.cause === 'red' || e.cause === 'signal' ? 'megállás' : 'lassítás';
-  const where = `${CAUSES[e.cause] || 'akadály'}${Number.isFinite(e.distance) ? ` ${e.distance.toFixed(1).replace('.', ',')} m` : ''}`;
+  const what = e.brake ? 'vészfék' : e.cause === 'red' ? 'megállás' : e.cause === 'lane' ? 'sávtartás' : 'lassítás';
+  // A lane nudge (M6.4) names the lane's edge (a line or the kerb) and the distance left to it.
+  const cause = e.cause === 'lane' ? (e.side < 0 ? 'bal sávszél' : 'jobb sávszél') : CAUSES[e.cause] || 'akadály';
+  const where = `${cause}${Number.isFinite(e.distance) ? ` ${e.distance.toFixed(1).replace('.', ',')} m` : ''}`;
   const kmh = Number.isFinite(e.speed) ? ` · ${Math.round(e.speed * 3.6)} km/h` : '';
   return `${mm}:${ss} · ${who ? `${who} · ` : ''}${what} · ${where}${kmh}`;
 }

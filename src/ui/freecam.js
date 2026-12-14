@@ -26,7 +26,12 @@ export class FreeCamera {
 
     window.addEventListener('keydown', (e) => {
       const k = e.key.toLowerCase();
-      if (MOVE_KEYS.includes(k)) { this.keys.add(k); e.preventDefault(); return; }
+      if (MOVE_KEYS.includes(k)) {
+        this.keys.add(k); e.preventDefault();
+        // Q and E are also the indicators while driving by hand (M6.4): main.js decides.
+        if ((k === 'q' || k === 'e') && !e.repeat && this.onKey) this.onKey(k);
+        return;
+      }
       if (this.onKey) this.onKey(k);
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
