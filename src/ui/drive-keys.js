@@ -23,7 +23,9 @@ export class DriveKeys {
     this.active = false;              // set by main.js while the keys drive the car (Shift is the
                                       // free camera's "faster" key, so it must not shift then)
     this._shift = 0;                  // selector moves asked for since the last update()
+    this.lastKeyAt = 0;               // performance.now() of the last key press (the gamepad gives way to keys)
     window.addEventListener('keydown', (e) => {
+      this.lastKeyAt = performance.now();
       if (this.active && !e.repeat && e.key === 'Shift') this._shift++;
       else if (this.active && !e.repeat && (e.key === 'Meta' || e.key === 'Control')) this._shift--;
       this.keys.add(e.key.toLowerCase());
@@ -42,8 +44,8 @@ export class DriveKeys {
    * engage only with the car standing and the brake (↓) held, as a real selector asks for the
    * foot on the brake (David, after #88); N is always allowed.
    */
-  shift(steps, speed) {
-    const engage = Math.abs(speed) < SHIFT_SPEED && this.held(KEYS.down);
+  shift(steps, speed, braking = this.held(KEYS.down)) {
+    const engage = Math.abs(speed) < SHIFT_SPEED && braking;
     let i = GEARS.indexOf(this.gear);
     for (; steps > 0 && i < GEARS.length - 1; steps--) {
       if (GEARS[i + 1] !== 'N' && !engage) break;
