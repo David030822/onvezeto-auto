@@ -235,3 +235,55 @@ test('guardian: a car parked beside the path changes nothing', () => {
   assert.equal(r.acted, 0);
   assert.ok(r.car.x > 70, `drove on to ${r.car.x.toFixed(1)} m`);
 });
+
+test('limiter: no throttle at the posted limit, a gentle brake well above it, nothing below', () => {
+  const layer = new SafetyLayer(CAR), lim = 50 / 3.6;
+  const ctl = { throttle: 1, brake: 0 };
+  assert.equal(layer.limitSpeed(ctl, lim - 2, lim), false);
+  assert.equal(ctl.throttle, 1);
+  assert.equal(layer.limitSpeed(ctl, lim, lim), true);
+  assert.deepEqual(ctl, { throttle: 0, brake: 0 });
+  ctl.throttle = 1;
+  layer.limitSpeed(ctl, lim + 3, lim);
+  assert.deepEqual(ctl, { throttle: 0, brake: SAFETY.limitBrake });
+  // Floored from 30 km/h for 10 s: the car settles at the limit.
+  const car = new Vehicle({ x: 0, z: 0, heading: 0, speed: 30 / 3.6 }), c = { steer: 0, throttle: 0, brake: 0 };
+  let top = 0;
+  for (let t = 0; t < 10; t += STEP) { c.throttle = 1; c.brake = 0; layer.limitSpeed(c, car.speed, lim); car.step(c); top = Math.max(top, car.speed); }
+  assert.ok(top < lim + 0.3 && car.speed > lim - 0.5, `top ${(top * 3.6).toFixed(1)} km/h, end ${(car.speed * 3.6).toFixed(1)} km/h`);
+});
+
+test('a red head seen only now and then still stops the car; green or passing the place frees it', () => {
+  const head = 40;
+  // Perception sees the head in one check of five (every 0.5 s), as when it flickers.
+  let k = 0;
+  const seen = (car) => (k++ % 5 === 0 ? { cls: CLASS.red, distance: head - car.x } : null);
+  const r = floored({ speed: 40 / 3.6, seconds: 12, scene: () => {}, light: seen });
+  // floored() passes no time, so there is no memory; the same run with the time given:
+  const car = new Vehicle({ x: 0, z: 0, heading: 0, speed: 40 / 3.6 }), layer = new SafetyLayer(CAR), ctl = { steer: 0, throttle: 0, brake: 0 };
+  let t = 0;
+  k = 0;
+  for (let i = 0; i < 12 / STEP; i++, t += STEP) {
+    if (i % 6 === 0) layer.check({ pose: car, speed: car.speed, steer: 0, light: seen(car), t });
+    ctl.throttle = 1; ctl.brake = 0;
+    layer.guard(ctl, car.speed, VEHICLE.brakeDecel);
+    car.step(ctl);
+  }
+  const front = car.x + FRONT;
+  console.log(`  without memory the bumper ended at ${(r.car.x + FRONT).toFixed(1)} m; with it ${front.toFixed(2)} m, the head at ${head} m`);
+  assert.ok(r.car.x + FRONT > head, 'without the time (no memory) it runs the light');
+  assert.ok(car.speed < 0.05 && front < head && front > head - 4, `bumper ${front.toFixed(2)} m, ${car.speed.toFixed(2)} m/s`);
+  // Standing there with the head out of sight, it stays; a green head frees it at once.
+  layer.check({ pose: car, speed: 0, steer: 0, light: null, t: t + 20 });
+  assert.equal(layer.out.cause, 'red', 'held while standing');
+  layer.check({ pose: car, speed: 0, steer: 0, light: { cls: CLASS.green, distance: head - car.x }, t: t + 21 });
+  assert.equal(layer.out.cap, Infinity);
+  layer.check({ pose: car, speed: 0, steer: 0, light: null, t: t + 22 });
+  assert.equal(layer.out.cap, Infinity, 'green forgot the red');
+  // Moving, the memory lasts redMemory s.
+  layer.check({ pose: { x: 0, z: 0, heading: 0 }, speed: 10, steer: 0, light: { cls: CLASS.red, distance: 60 }, t: 100 });
+  layer.check({ pose: { x: 10, z: 0, heading: 0 }, speed: 10, steer: 0, light: null, t: 101 });
+  assert.equal(layer.out.cause, 'red');
+  layer.check({ pose: { x: 20, z: 0, heading: 0 }, speed: 10, steer: 0, light: null, t: 100 + SAFETY.redMemory + 0.5 });
+  assert.equal(layer.out.cause, null);
+});

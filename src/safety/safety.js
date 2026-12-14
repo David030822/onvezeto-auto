@@ -54,6 +54,17 @@ export const SAFETY = Object.freeze({
   throttleCut: 0.5,
   holdBelow: 0.5,
   hold: 0.5,
+  // Speed limiter under a person (M6.2): no throttle at the posted limit, and a gentle brake
+  // `overBrake` m/s above it (a 70 lane turning into a 50 one). Without it a floored throttle
+  // reaches 85 km/h in two seconds in town, where nothing the 36 m grid shows can be stopped for.
+  overBrake: 1.5,
+  limitBrake: 0.25,
+  // Memory of a red light (M6.2): perception loses a head for a few frames now and then (PLAN.md
+  // §4, M4 exit run), and the car must not drive off then. A red head ahead is kept for
+  // `redMemory` s after it was last seen while the car moves, and `redHold` s while it stands,
+  // until a green head is seen or the car is past the place. Only when check() is given the time.
+  redMemory: 3,
+  redHold: 40,
 });
 
 /** Depth points between lowY and highY, counted in 0.25 m cells around the pose they were taken at. */
@@ -119,6 +130,8 @@ export class SafetyLayer {
     this._moving = [];
     this._pt = { x: 0, z: 0 };
     this._ax = { f: 0, r: 0, dh: 0 };
+    this._red = { active: false, x: 0, z: 0, t: 0, cls: 0 };
+    this._light = { cls: 0, distance: 0 };
   }
 
   /**
@@ -132,8 +145,9 @@ export class SafetyLayer {
    *          obstacles?: ObstacleGrid|null, tracks?: object[], light?: {cls: number, distance: number}|null}} s
    *   steer is the commanded wheel angle in radians (positive to the right, as vehicle.js).
    */
-  check({ pose, speed, steer, obstacles = null, tracks = [], light = null }) {
+  check({ pose, speed, steer, obstacles = null, tracks = [], light = null, t = null }) {
     const o = this.o, out = this.out, v = Math.max(0, speed);
+    if (t !== null) light = this._remember(light, pose, v, t);
     out.cap = Infinity; out.ttc = Infinity; out.distance = Infinity; out.cause = null; out.brake = false; out.need = 0;
     const k0 = Math.tan(steer) / this.wheelbase;
     const k = Math.sign(k0) * Math.max(0, Math.abs(k0) - o.straightK);
@@ -206,6 +220,24 @@ export class SafetyLayer {
     return out;
   }
 
+  /** The light to act on: the one seen now, or a red one seen a moment ago (redMemory). */
+  _remember(light, pose, v, t) {
+    const o = this.o, r = this._red, c = Math.cos(pose.heading), s = Math.sin(pose.heading);
+    if (light && light.cls === CLASS.green) { r.active = false; return light; }
+    if (light && (light.cls === CLASS.red || light.cls === CLASS.yellow)) {
+      r.active = true; r.x = pose.x + c * light.distance; r.z = pose.z + s * light.distance; r.t = t; r.cls = light.cls;
+      return light;
+    }
+    if (!r.active) return light;
+    const d = (r.x - pose.x) * c + (r.z - pose.z) * s, age = t - r.t;
+    if (d < this.front - 0.5 || age > (v < 0.5 ? o.redHold : o.redMemory)) { r.active = false; return light; }
+    this._light.cls = r.cls; this._light.distance = d;
+    return this._light;
+  }
+
+  /** Forgets a remembered red light (the car was put somewhere else). */
+  forget() { this._red.active = false; }
+
   /**
    * The rear axle after s m of the last check's path, in the car's frame at the check: forward f,
    * right r (m) and heading change dh (rad, positive to the right). Also used to draw the band.
@@ -265,7 +297,20 @@ export class SafetyLayer {
    * @param {{throttle: number, brake: number}} ctl  the person's controls, changed in place
    * @returns {boolean} whether the guardian changed anything (an intervention)
    */
-  guard(ctl, speed, brakeDecel) {
+  /**
+   * The speed limiter under a person (intelligent speed assistance; M6.2): the posted limit where
+   * the car is comes from the sat-nav's map (CLAUDE.md rule 1). Not an intervention: a car that
+   * cannot be driven faster than the limit is how the guardian keeps its stops possible.
+   * @returns {boolean} whether it cut the throttle
+   */
+  limitSpeed(ctl, speed, limit) {
+    if (!(limit > 0) || speed < limit - this.o.throttleCut / 5) return false;
+    ctl.throttle = 0;
+    if (speed > limit + this.o.overBrake) ctl.brake = Math.max(ctl.brake, this.o.limitBrake);
+    return true;
+  }
+
+    guard(ctl, speed, brakeDecel) {
     const out = this.out, o = this.o;
     if (out.brake) {
       const acted = ctl.throttle > 0 || ctl.brake < 1;
