@@ -478,6 +478,28 @@ rescues as their measure.
 **M7 — Polish.** WebXR cockpit mode, day and night, more classes (cyclists, signs),
 documentation, a hosted demo.
 
+M7.2 (#125), time of day and rain: day, dusk and night, each dry or in rain (`#dusk`, `#night`,
+`#rain`; N cycles the time of day, V the rain). Each sets the hemisphere light, the sun, the sky
+and the fog; street lamps (glowing heads and pools of light on the ground), the cars' head and
+tail lights and a spot light ahead of our car come on from dusk. Rain makes the light greyer and
+darker, brings the fog to 45–300 m and draws streaks in the main view only (layer 3; the car's
+cameras see the light and the fog, not the streaks). 34 draw calls at night in the rain against
+30 by day (cloud container). What it costs perception, the bundled weights (trained by day)
+scored with `#perception-stored` on seed 2026, 120 simulated s each, recall of tracks within
+30 m:
+
+| Condition | Cars | Pedestrians | Light state, from tracks |
+|---|---|---|---|
+| Day | 83.9% | 61.1% | 81.1% |
+| Dusk | 58.6% | 57.7% | 73.9% |
+| Night | 71.8% | 23.9% | 80.2% |
+| Day, rain | 89.1% | 51.5% | 81.1% |
+
+At dusk the orange sky and lamp light read as red heads (red precision within 15 m 10.2%, by
+day 85.7%); at night pedestrians are mostly missed. The depth channel and the obstacle grid do
+not depend on the light, so the safety layer still stops for what is in the way. Training with
+the conditions mixed in is the fix, a retraining run left for later.
+
 ## 6. Risks
 
 | Risk | Plan |

@@ -434,6 +434,34 @@ async function overrideChecks(page) {
   else console.log(`override: O let the car drive to ${gap.toFixed(1)} m behind a broken-down car with no intervention; O again and the guardian acted`);
 }
 
+// Time of day and rain (M7.2, #125): #night#rain opens at night in the rain, with the street
+// lamps and the car's headlights on and the streaks drawn; the car's cameras keep running; N
+// cycles the time of day and V the rain, and the panel names the condition.
+async function skyChecks() {
+  const { page } = await open(`${base}#expert#night#rain`, 'night and rain');
+  await page.waitForTimeout(4000);
+  const night = await page.evaluate(() => {
+    const a = window.__app, w = a.perception.live.wide;
+    return { sky: { ...a.sky }, text: document.getElementById('st-sky').textContent, calls: a.drawCalls, fps: a.fps, wide: w ? w.done : null };
+  });
+  await page.screenshot({ path: 'shot-night.png' });
+  await page.waitForTimeout(3000);
+  const wide = await page.evaluate(() => { const w = window.__app.perception.live.wide; return w ? w.done : null; });
+  await page.keyboard.press('n');                                  // night → day
+  const day = await page.evaluate(() => ({ sky: { ...window.__app.sky }, text: document.getElementById('st-sky').textContent }));
+  await page.keyboard.press('v');                                  // rain off
+  await page.keyboard.press('n');                                  // day → dusk
+  const dusk = await page.evaluate(() => ({ sky: { ...window.__app.sky }, text: document.getElementById('st-sky').textContent }));
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: 'shot-dusk.png' });
+  await page.close();
+  if (night.sky.time !== 'night' || !night.sky.rain || night.text !== 'éjjel · eső') fail(`sky: #night#rain gave ${JSON.stringify(night)}`);
+  else if (night.wide !== null && !(wide > night.wide)) fail(`sky: the car's cameras stopped at night (${night.wide} → ${wide})`);
+  else if (day.sky.time !== 'day' || !day.sky.rain || day.text !== 'nappal · eső') fail(`sky: N gave ${JSON.stringify(day)}`);
+  else if (dusk.sky.time !== 'dusk' || dusk.sky.rain || dusk.text !== 'alkony') fail(`sky: V then N gave ${JSON.stringify(dusk)}`);
+  else console.log(`sky: night in the rain, ${night.calls} draw calls, wide camera frames ${night.wide} → ${wide}; N and V switched to "${day.text}", then "${dusk.text}" (screenshots shot-night.png, shot-dusk.png)`);
+}
+
 // A destination on the map (M6.9): a click on the minimap drops a pin on the nearest road lane;
 // the route there is planned and drawn, the expert drives it and the sat-nav line counts down.
 // A right click takes the pin away. Run while the expert drives in the traffic (before the
@@ -544,6 +572,7 @@ try {
     await reverseChecks(page);
     await overrideChecks(page);
     await page.close();
+    await skyChecks();
 
     // The plain page (M5.6, #95): no cache in a fresh browser, so it loads the weights compiled
     // into the bundle and the network drives at once, without training.

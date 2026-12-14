@@ -3,7 +3,7 @@
 // the ego car (car-mesh.js); each wheel is placed by the same joint chain as there, car → pivot
 // (steer) → wheel (spin), multiplied out by hand: forward kinematics.
 import * as THREE from 'three';
-import { makeBodyGeometry, makeWheelGeometry, CAR } from './car-mesh.js';
+import { makeBodyGeometry, makeWheelGeometry, lampGeometries, CAR } from './car-mesh.js';
 
 export class TrafficMesh {
   constructor(material, rand, capacity) {
@@ -18,7 +18,15 @@ export class TrafficMesh {
     this.panels = make(makeBodyGeometry(rand, 'panels'), capacity, 'traffic-panels');
     this.trim = make(makeBodyGeometry(rand, 'trim'), capacity, 'traffic-trim');
     this.wheels = make(makeWheelGeometry(rand), capacity * 4, 'traffic-wheels');
-    this.meshes = [this.panels, this.trim, this.wheels];
+    // Head and tail lights of the moving cars at dusk and night (M7.2): unlit, one instanced mesh
+    // each, hidden by day. Parked cars stay dark.
+    const lamps = lampGeometries();
+    this.heads = make(lamps.head, capacity, 'traffic-head-lamps');
+    this.tails = make(lamps.tail, capacity, 'traffic-tail-lamps');
+    this.heads.material = new THREE.MeshBasicMaterial({ color: 0xfff4d8 });
+    this.tails.material = new THREE.MeshBasicMaterial({ color: 0x9a1810 });
+    this.heads.visible = this.tails.visible = false;
+    this.meshes = [this.panels, this.trim, this.wheels, this.heads, this.tails];
     this.colors = new Uint32Array(capacity);
     // Scratch objects, reused every frame.
     this.body = new THREE.Matrix4();
@@ -41,11 +49,15 @@ export class TrafficMesh {
       if (a.ego) continue;
       n = this.place(n, a.vehicle.x, 0, a.vehicle.z, a.vehicle.heading, a.vehicle.steer, a.spin, a.record.color);
     }
+    this.heads.count = this.tails.count = n;
     for (const p of parked) n = this.place(n, p.x, p.y, p.z, p.heading, 0, 0, p.color);
     this.panels.count = this.trim.count = n;
     this.wheels.count = n * 4;
     for (const mesh of this.meshes) mesh.instanceMatrix.needsUpdate = true;
   }
+
+  /** Head and tail lights of the moving cars on or off. */
+  setLights(on) { this.heads.visible = this.tails.visible = on; }
 
   /** Writes car n's body and wheel matrices; returns n + 1. */
   place(n, x, y, z, heading, steer, spin, color) {
@@ -54,6 +66,7 @@ export class TrafficMesh {
     this.body.compose(this.v.set(x, y, z), this.q, this.one);
     this.panels.setMatrixAt(n, this.body);
     this.trim.setMatrixAt(n, this.body);
+    if (n < this.capacity && this.heads.visible) { this.heads.setMatrixAt(n, this.body); this.tails.setMatrixAt(n, this.body); }
     if (this.colors[n] !== color + 1) {
       this.colors[n] = color + 1;
       this.panels.setColorAt(n, this.c.setHex(color));

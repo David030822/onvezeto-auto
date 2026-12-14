@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { createPlaceholderWorld } from './world/placeholder.js';
 import { createCityWorld } from './world/city-world.js';
+import { applySky, Rain, RAIN_LAYER, TIMES, TIME_NAMES } from './world/sky.js';
 import { runBench, showBench } from './bench/page.js';
 import { runFps, showFps } from './bench/fps.js';
 import { FreeCamera } from './ui/freecam.js';
@@ -83,6 +84,9 @@ const GUARD_LIMITER = !/nolimiter/.test(hash);          // the guardian's speed 
 const LANE_KEEP_ON = !/nolanekeep/.test(hash);          // the lane-departure nudge under a person (M6.4); #nolanekeep turns it off
 const GUARD_SIGNALS = !/nosignals/.test(hash);          // signalled junctions from the sat-nav (M6.2); #nosignals turns them off
 const TAKEOVER_ON = !/notakeover/.test(hash);            // the safety driver who steers the network back (M6.9); #notakeover: rescues only
+// Time of day and rain (M7.2): #dusk, #night, #rain; N cycles the time of day, V turns rain on and off.
+const TIME0 = /night/.test(hash) ? 'night' : /dusk/.test(hash) ? 'dusk' : 'day';
+const RAIN0 = /rain/.test(hash);
 const SCORE = /perception/.test(hash);                  // the M4 exit run: train, then score perception while driving (#77)
 const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-dump.mjs, tools/perception-lab.mjs)
 const SCORE_STORED = /stored/.test(hash);                   // with #perception: score the stored (bundled or cached) weights, no training
@@ -196,9 +200,9 @@ const VIEW_NAMES = { chase: 'követő', cockpit: 'vezetőülés', free: 'szabad'
 // front or the sides.
 const ORBIT_HINT = 'egérhúzás: körbejárás · F/L/R: elölről / balra / jobbra';
 const HINTS = {
-  expert: 'Az autó magát vezeti · térkép: kattints egy célért · M: kézi vezetés · O: szabad vezetés · C: nézet · I: MI nézet · K: sávok',
-  net: 'A neurális háló vezet · térkép: kattints egy célért · M: szakértő · O: szabad vezetés · C: nézet · I: MI nézet · K: sávok',
-  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · Q / E vagy [ / ]: index · O: szabad vezetés · M: önvezetés · C: nézet · I: MI nézet · K: sávok',
+  expert: 'Az autó magát vezeti · térkép: kattints egy célért · M: kézi vezetés · O: szabad vezetés · N: napszak · V: eső · C: nézet · I: MI nézet · K: sávok',
+  net: 'A neurális háló vezet · térkép: kattints egy célért · M: szakértő · O: szabad vezetés · N: napszak · V: eső · C: nézet · I: MI nézet · K: sávok',
+  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · Q / E vagy [ / ]: index · O: szabad vezetés · M: önvezetés · N: napszak · V: eső · C: nézet · I: MI nézet · K: sávok',
   free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · I: MI nézet · K: sávok',
 };
 state.gamepad = () => ({ connected: gamepad.connected, active: gamepad.active, steer: gamepad.steer, throttle: gamepad.throttle, brake: gamepad.brake });
@@ -263,6 +267,8 @@ freecam.onKey = (k, code) => {
   if (side && state.phase === 'run' && state.driver === 'manual' && state.viewMode !== 'free') setIndicator(side);
   if (k === 'c' && state.phase === 'run') setView(VIEWS[(VIEWS.indexOf(state.viewMode) + 1) % VIEWS.length]);
   if (k === 'i' && state.phase === 'run') setAiPanel(!state.aiPanel.open);
+  if (k === 'n' && state.phase === 'run') setSky(TIMES[(TIMES.indexOf(state.sky.time) + 1) % TIMES.length], state.sky.rain);
+  if (k === 'v' && state.phase === 'run') setSky(state.sky.time, !state.sky.rain);
   // O: free driving (M6.9); from self-driving it takes the wheel too.
   if (k === 'o' && state.phase === 'run') {
     if (!override && state.driver !== 'manual') { override = true; setDriver('manual'); setOverride(true); } else setOverride(!override);
@@ -822,6 +828,7 @@ function loop(now) {
   if (state.viewMode === 'chase') chase.update(vehicle, dt);
   else if (state.viewMode === 'cockpit') cockpit.update(vehicle);
   else freecam.update(dt);
+  if (state.sky.rain) rain.update(camera, simClock);
   renderer.render(scene, camera);
   mainCalls = renderer.info.render.calls; mainTriangles = renderer.info.render.triangles;   // before the sensor passes
   if (rig) {
@@ -930,6 +937,7 @@ async function start() {
   placePeople();
   placeReferee();
   placeSensors();
+  setSky(TIME0, RAIN0);
   if (DATASET_RUN) { await runDataset(); return; }
   if (DEMOS_RUN && rig) { if (TRAIN) await runTraining(); await runDemos(); return; }
   if (LEARN && rig) await runLearning();
@@ -1889,6 +1897,35 @@ function carLamps() {
 }
 const turnNow = { turn: null, distance: Infinity, at: -1 };
 const vehicle = new Vehicle();
+
+// Time of day and rain (M7.2, #125): the light, sky and fog (sky.js), the street lamps, the cars'
+// head and tail lights, a spot light ahead of our car, and rain streaks in the main view only.
+const rain = new Rain();
+scene.add(rain.mesh);
+camera.layers.enable(RAIN_LAYER);
+const headBeam = new THREE.SpotLight(0xfff2d8, 40, 60, 0.55, 0.6, 1.2);
+headBeam.visible = false;
+state.sky = { time: 'day', rain: false };
+function setSky(time, wet) {
+  if (!world || !world.hemi) return;
+  const p = applySky(world, time, wet);
+  scene.background = world.background;
+  if (car) {
+    car.setHeadlights(p.lamps);
+    if (!headBeam.parent) {
+      // On the bonnet, aimed 25 m ahead and a little down, in the car's own frame.
+      headBeam.position.set(CAR.length - CAR.rearOverhang, 0.9, 0);
+      headBeam.target.position.set(25, 0, 0);
+      car.group.add(headBeam, headBeam.target);
+    }
+  }
+  headBeam.visible = p.lamps;
+  if (trafficMesh) trafficMesh.setLights(p.lamps);
+  rain.mesh.visible = wet;
+  state.sky.time = time; state.sky.rain = wet;
+  $('st-sky').textContent = TIME_NAMES[time] + (wet ? ' · eső' : '');
+}
+state.setSky = setSky;
 
 function setRoute(r) {
   route = r;
