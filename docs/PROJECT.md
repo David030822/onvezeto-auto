@@ -3,8 +3,8 @@
 A short account of what was built and how. For the detailed plan, budgets and every measured
 number, see [PLAN.md](../PLAN.md); for how to work in the repository, [CLAUDE.md](../CLAUDE.md).
 
-*Written 2026-12-14, during M7. Places marked **[TBD]** wait for the M5/M6 exit runs and the M7
-work; fill them in when those land.*
+*Written 2026-12-14, during M7. Places marked **[TBD]** wait for the M5/M6 exit runs on the demo
+Mac; fill them in when those land.*
 
 ## 1. The product
 
@@ -193,7 +193,7 @@ weights are used.
 | M4 Perception | Dec 12–13 | Camera rig, dataset, detector, tracker, grid, AI panel | Cars 89.3%, pedestrians 93.5% tracked within 30 m (target 85%); lights 62% (target 95%, not met) |
 | M5 Learned driving | Dec 13–14 | Demonstrations, driving network, DAgger, safety layer, weight cache, pretrain | **[TBD: 3 seeds × 20 min, collisions and red lights with the layer on/off]** |
 | M6 Manual + guardian | Dec 14 | Guardian, signalled junctions, HUD log, lane nudge, shadow mode, gamepad, rear camera, lamps, free driving, destinations | **[TBD: bad-driver scenes, 3 × 50 runs, collisions]** |
-| M7 Polish | Dec 14–15 | **[TBD: WebXR cockpit, day/night, more classes, hosted demo]** | **[TBD]** |
+| M7 Polish | Dec 14–15 | Red-light stalls fixed, cyclists, dusk / night / rain, WebXR cockpit, GitHub Pages demo | Default page ~265 s: rescues 17 → 3; cyclists 30 min × 6 seeds, 0 collisions |
 
 ### 3.3 Problems worth remembering
 
@@ -211,6 +211,9 @@ weights are used.
   15 m: 210 → 31).
 - **The car "jumping back".** Those were rescues; a safety driver now steers the network back
   from 1 m off instead.
+- **Stuck at red lights for no reason.** The network's safety layer still trusted any red head it
+  tracked, including misreads, and held for 40 s. Reading lights only at the map's signalled lines
+  fixed it (M7.1).
 
 ## 4. Results
 
@@ -223,6 +226,7 @@ weights are used.
 | DAgger, 3 seeds × 180 s in traffic | rescues 54 → 23, collisions 13 → 4 | M5.4, `#dagger` |
 | Network + safety layer, 3 seeds × 20 min | **[TBD]** | M5 exit, `npm run drive-eval` |
 | Bad-driver scenes, 3 × 50 runs | **[TBD]** | M6 exit, `npm run bad-driver` |
+| Cyclists, 30 min × 6 seeds | 0 expert collisions, 0 with bicycles | M7.3, `npm run sim -- bikes` |
 | Whole training run | 57 min in the cloud container (software GPU); Mac **[TBD]** | `npm run pretrain` |
 
 ## 5. Running it
@@ -246,7 +250,25 @@ npm run bad-driver     # the M6 exit run
 - Depth comes from the simulator, not estimated from pixels.
 - Traffic-light reading within 30 m is the weak point; the map-assisted guardian covers it.
 - The networks are deliberately tiny; a pixels-to-steering network is a later experiment.
-- M7: **[TBD: what shipped — WebXR cockpit, day and night, cyclists and signs, hosted demo]**.
+- M7 shipped (PRs #130–#134):
+  - **Stuck at reds fixed.** The network's safety layer reads lights only through the sat-nav's
+    signalled lines (this lane's head), the red hold dropped from 40 to 20 s, and the safety driver
+    also steers back from standing. About 265 simulated s on the default page: red holds 2 → 0,
+    rescues 17 → 3, stall rescues 15 → 1.
+  - **Cyclists.** 8 bicycles (`#bikes8`), legs as two links solved with the law of cosines and
+    forward kinematics. `npm run sim -- bikes`, 30 min on six seeds: 0 expert collisions, 0 with
+    bicycles. There is no cyclist class in the detector; the guardian stops for a bicycle 30 m
+    ahead from the depth grid.
+  - **Dusk, night and rain** (`#dusk`, `#night`, `#rain`, N and V keys). With the day-trained
+    weights, track recall within 30 m (cars / pedestrians / light state), seed 2026, 120 s: day
+    83.9 / 61.1 / 81.1%, dusk 58.6 / 57.7 / 73.9%, night 71.8 / 23.9 / 80.2%, rain
+    89.1 / 51.5 / 81.1%. Dusk light reads as red heads; retraining on mixed conditions is left for
+    later.
+  - **WebXR cockpit.** A VR button where `immersive-vr` is offered; a rest frame (the cockpit), a
+    vignette from acceleration and yaw rate, a level horizon and a 30 km/h comfort cap against
+    simulator sickness. Tested with an emulated headset only, not yet on a real one.
+  - **Hosted demo.** A GitHub Pages workflow; https://david030822.github.io/onvezeto-auto/ once
+    Pages is turned on.
 
 ## 7. Course links
 
