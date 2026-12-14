@@ -8,7 +8,7 @@
 // strings, so the frame loop allocates nothing.
 
 /** Hungarian names of the layer's causes (safety.js out.cause). */
-export const CAUSES = Object.freeze({ obstacle: 'akadály', car: 'autó', pedestrian: 'gyalogos', red: 'piros lámpa', lane: 'sávvonal' });
+export const CAUSES = Object.freeze({ obstacle: 'akadály', car: 'autó', pedestrian: 'gyalogos', red: 'piros lámpa', lane: 'sávvonal', signal: 'lámpás csomópont' });
 const NOW = Object.freeze({
   brake: 'Vészfékezés',
   red: 'Piros lámpa: megállítom az autót',
@@ -16,6 +16,7 @@ const NOW = Object.freeze({
   car: 'Lassítok: autó előttünk',
   pedestrian: 'Lassítok: gyalogos előttünk',
   lane: 'Sávtartás: visszakormányzok a sávba',
+  signal: 'Lámpás csomópont: még nem láttam zöldet',
 });
 
 // Standing, held by the guardian while the throttle is down.
@@ -24,6 +25,7 @@ const HOLD = Object.freeze({
   obstacle: 'Állok: akadály az úton',
   car: 'Állok: autó előttünk',
   pedestrian: 'Állok: gyalogos előttünk',
+  signal: 'Lámpás csomópont: zöldre várok',
 });
 
 export const GUARD_LOG = Object.freeze({ rows: 4, fadeAfter: 8, hideAfter: 20, holdNow: 0.4, standing: 0.5 });
