@@ -483,6 +483,8 @@ try {
         const t0 = d.trainingBefore, t1 = d.trainingAfter;
         if (!(d.collect.samples === 200 && t1.trainSamples + t1.validationSamples === t0.trainSamples + t0.validationSamples + 200)) fail(`dagger-quick: sets ${JSON.stringify({ c: d.collect.samples, t0, t1 })}`);
         if (!(d.before.answers > 100 && d.after.answers > 100 && d.before.cars === 30)) fail(`dagger-quick: drives ${JSON.stringify({ b: d.before, a: d.after })}`);
+        // The lamps follow the lights during a scored drive (the frame loop does not run then).
+        if (!(d.before.lampUpdates >= d.before.answers && d.after.lampUpdates >= d.after.answers)) fail(`dagger-quick: lamps updated ${d.before.lampUpdates} / ${d.after.lampUpdates} times`);
         console.log(`dagger-quick: ${d.collect.samples} states labelled in ${d.collect.simulatedSeconds} simulated s (${d.collect.rescues} rescues); ` +
           `retrained on ${t1.trainSamples} + ${t1.validationSamples}; 15 s scores: rescues ${d.before.rescues} → ${d.after.rescues}, lateral ${d.before.lateral.mean} → ${d.after.lateral.mean} m`);
       }
