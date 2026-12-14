@@ -250,7 +250,7 @@ function stepCar(dt) {
           ctl = pushedCtl;
         }
       } else if (state.driver === 'net') ctl = netControls();
-      else ctl = state.viewMode === 'free' ? IDLE : guardManual(driveKeys.update(vehicle.speed, VEHICLE));
+      else { followManual(); ctl = state.viewMode === 'free' ? IDLE : guardManual(driveKeys.update(vehicle.speed, VEHICLE)); }
       vehicle.step(ctl);
       if (traffic) traffic.step(simClock);
     }
@@ -291,6 +291,16 @@ function setDriver(mode) {
   setView(state.viewMode);                                 // refreshes the hint line
 }
 const IDLE = { steer: 0, throttle: 0, brake: 0.3 };
+// Other cars see ours through the expert's place on its route (traffic.js locate), which only
+// moved while the expert or the network drove: a car driven by hand stood, for the traffic, where
+// the person took over, and cars drove into it (found by the M6 browser test). By hand the expert
+// now follows the car along its route, and a new route is planned from where the car is once it
+// is more than 3 m off it (at most once a second).
+let followAt = -Infinity;
+function followManual() {
+  expert.update(vehicle);
+  if (Math.abs(expert.lateral) > 3 && simClock - followAt > 1) { followAt = simClock; replanExpert(); }
+}
 // Tests put the car somewhere, standing (the guardian test drives it at a parked car, M6.1). The
 // sensors start over: the safety layer waits for an image taken from there.
 state.placeCar = (x, z, heading) => {
