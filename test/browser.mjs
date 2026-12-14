@@ -263,6 +263,36 @@ async function trafficChecks(page) {
   console.log(`traffic: ${b.cars} cars, ${b.moving} moving, ${(b.distance / 1000).toFixed(2)} km driven by ${b.t.toFixed(1)} simulated s, ${b.redRuns} red-light runs, ${b.dc} draw calls; screenshot shot-traffic.png`);
 }
 
+// The guardian (M6.1, #104): driving by hand with the throttle held, at a car broken down in the
+// lane 30 m ahead, the car stops short of it, stays there while the key is held, and nothing is
+// hit. Run after the other checks: it takes the wheel from the expert.
+async function guardianChecks(page) {
+  await page.keyboard.press('m');                                   // expert → by hand
+  const before = await page.evaluate(() => {
+    const a = window.__app, pick = a.stopCarAhead(30);
+    return { pick, driver: a.driver, collisions: a.events.counts.collision, manual: a.safety.manual, x: a.car.x, z: a.car.z };
+  });
+  const pick = before.pick;
+  if (before.driver !== 'manual' || !pick) { fail(`guardian: driver ${before.driver}, scene ${JSON.stringify(pick)}`); return; }
+  await page.keyboard.down('ArrowUp');
+  const stopped = await page.waitForFunction(([x, z, n]) => {
+    const a = window.__app, c = a.car;
+    return Math.hypot(c.x - x, c.z - z) > 3 && Math.abs(c.speed) < 0.05 && a.safety.manual > n;
+  }, [before.x, before.z, before.manual], { timeout: 180000 }).then(() => true, () => false);
+  const at = await page.evaluate(() => ({ ...window.__app.car }));
+  await page.waitForTimeout(3000);                                  // the key still held
+  const after = await page.evaluate(() => ({ car: { ...window.__app.car }, collisions: window.__app.events.counts.collision,
+    manual: window.__app.safety.manual, last: window.__app.events.list.filter((e) => e.type === 'safety').slice(-1)[0] }));
+  await page.keyboard.up('ArrowUp');
+  const crept = Math.hypot(after.car.x - at.x, after.car.z - at.z);
+  const gap = Math.hypot(pick.x - at.x, pick.z - at.z) - 4.6;       // rear axle to rear axle, less a car's length: bumper to bumper
+  if (!stopped) fail(`guardian: with the throttle held the car did not come to a stop with an intervention (${JSON.stringify(after)})`);
+  else if (after.collisions !== before.collisions) fail(`guardian: ${after.collisions - before.collisions} collisions`);
+  else if (crept > 0.3) fail(`guardian: the car crept ${crept.toFixed(2)} m with the throttle held`);
+  else if (!(after.last && after.last.driver === 'manual')) fail(`guardian: no safety event for the manual driver (${JSON.stringify(after.last)})`);
+  else console.log(`guardian: full throttle at a car broken down 30 m ahead, stopped about ${gap.toFixed(1)} m behind it (${after.last.cause}), ${after.manual - before.manual} intervention(s), no collision`);
+}
+
 // The sensor rig (M4.1, #70): both cameras deliver images at up to 10 Hz each while the main view
 // keeps rendering, their depth matches rays cast into the scene, and the car's own body is not in
 // them. Software rendering manages a few frames per second, and the rig captures one camera per
@@ -280,13 +310,16 @@ async function sensorChecks(page) {
   const hz = (k) => (b.s[k].frame - a.s[k].frame) / secs;
   if (!(frames > 0)) fail('sensors: the main view stopped rendering');
   const total = hz('wide') + hz('narrow');
-  if (b.s.slow) {
+  const steady = a.s.slowSwitches === b.s.slowSwitches;
+  if (steady && b.s.slow) {
     // Slow-GPU mode (SLOW in rig.js, below 10 frames/s): a capture starts at most every 2 s, so
     // the window holds at least one image and no more than one per 2 s (plus the one in flight).
+    // Only when the mode held through the window: a run at 11.3 frames/s once left it for part of
+    // the window and took more images, which is right but failed this count.
     const n = total * secs;
     if (!(n >= 1 && n <= Math.floor(secs / 2) + 1)) fail(`sensors: slow mode at ${(frames / secs).toFixed(1)} frames/s gave ${n.toFixed(0)} captures in ${secs.toFixed(1)} s, expected one every 2 s`);
     console.log(`sensors: slow-GPU mode (${b.s.frameMs} ms per frame), ${total.toFixed(2)} captures/s`);
-  } else {
+  } else if (steady) {
     // The rig starts the next camera only once the previous image is in, so a GPU slower than
     // the frame loop bounds the rate too: two captures need latency(wide) + latency(narrow).
     const lat = (b.s.wide.latencyMs + b.s.narrow.latencyMs) / 1000;
@@ -342,6 +375,7 @@ try {
     await sensorChecks(page);
     await trafficChecks(page);
     await freeCameraChecks(page);
+    await guardianChecks(page);
     await page.close();
 
     // The plain page (M5.6, #95): no cache in a fresh browser, so it loads the weights compiled

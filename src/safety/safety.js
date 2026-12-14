@@ -49,6 +49,11 @@ export const SAFETY = Object.freeze({
   along: { [CLASS.car]: 2.4, [CLASS.pedestrian]: 0.5 },
   across: { [CLASS.car]: 1.1, [CLASS.pedestrian]: 0.5 },
   moving: 1,             // m/s: tracks faster than this are taken from the tracker, not the depth image
+  // The guardian under a person (M6.1): the throttle is cut this close below the cap (m/s), and
+  // below holdBelow (m/s, cap and speed) the brake is held at `hold` so the car stays put.
+  throttleCut: 0.5,
+  holdBelow: 0.5,
+  hold: 0.5,
 });
 
 /** Depth points between lowY and highY, counted in 0.25 m cells around the pose they were taken at. */
@@ -246,5 +251,36 @@ export class SafetyLayer {
       return true;
     }
     return false;
+  }
+
+  /**
+   * The guardian under a person's controls (M6.1, #104): there is no speed controller to give a
+   * capped target to, and the keys are all or nothing, so the cap is enforced on the controls
+   * themselves. Near the cap the throttle is cut (a held key would otherwise push the car over it
+   * every step and the brake would pull it back), above it the car is braked as hard as the stop
+   * needs, and fully when out.brake is set. Standing with the cap at 0 (a car 2 m ahead, a red
+   * line reached) the brake is held, so a held throttle key cannot creep the car on. The person
+   * can always go slower or steer away: steering moves the band, and with it the cap.
+   * Driving forward only; the band is swept ahead of the car (reversing: M6.7).
+   * @param {{throttle: number, brake: number}} ctl  the person's controls, changed in place
+   * @returns {boolean} whether the guardian changed anything (an intervention)
+   */
+  guard(ctl, speed, brakeDecel) {
+    const out = this.out, o = this.o;
+    if (out.brake) {
+      const acted = ctl.throttle > 0 || ctl.brake < 1;
+      ctl.throttle = 0; ctl.brake = 1;
+      return acted;
+    }
+    if (out.cap === Infinity) return false;
+    let acted = false;
+    if (speed > out.cap - o.throttleCut && ctl.throttle > 0) { ctl.throttle = 0; acted = true; }
+    if (speed > out.cap) {
+      const b = Math.min(1, out.need / brakeDecel);
+      if (b > ctl.brake) { ctl.brake = b; acted = true; }
+    } else if (out.cap < o.holdBelow && speed < o.holdBelow) {
+      ctl.brake = Math.max(ctl.brake, o.hold);       // holding a stop is not a new intervention
+    }
+    return acted;
   }
 }
