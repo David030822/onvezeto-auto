@@ -1,0 +1,173 @@
+// Safety layer (M5.5, #94) on synthetic scenes: obstacles put straight into the obstacle grid (as
+// the depth image would show them) and tracks as the tracker reports them. The car is the
+// simulator's bicycle model with its PID; the target it is given is 50 km/h, capped by the layer.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { SafetyLayer, ObstacleGrid, SAFETY } from '../src/safety/safety.js';
+import { CLASS } from '../src/perception/classes.js';
+import { Vehicle, SpeedController, STEP, VEHICLE } from '../src/sim/vehicle.js';
+import { CAR } from '../src/sim/car-dims.js';
+
+const FRONT = CAR.length - CAR.rearOverhang;
+
+/** Fills the cells of a box (centre, length along x, width along z) the way depth points would. */
+function box(grid, cx, cz, len, wid) {
+  for (let x = cx - len / 2; x <= cx + len / 2; x += 0.1) for (let z = cz - wid / 2; z <= cz + wid / 2; z += 0.1) grid.add(x, z, 3);
+}
+
+/**
+ * Drives along +x from x = 0 at `speed` with target `target`, for `seconds`. Each 0.1 s the
+ * scene is redrawn into the obstacle grid around the car (only what lies within the grid, as the
+ * camera sees it) and the layer checks; `scene(t, grid, tracks)` fills both.
+ */
+function drive({ speed, target = speed, seconds, scene }) {
+  const car = new Vehicle({ x: 0, z: 0, heading: 0, speed });
+  const pid = new SpeedController(), ctl = { steer: 0, throttle: 0, brake: 0 };
+  const layer = new SafetyLayer(CAR), grid = new ObstacleGrid(), tracks = [];
+  let brakes = 0, capped = 0, minCap = Infinity, t = 0;
+  for (let i = 0; i < seconds / STEP; i++, t += STEP) {
+    if (i % 6 === 0) {
+      grid.clear(); grid.setPose(car); tracks.length = 0;
+      scene(t, grid, tracks);
+      layer.check({ pose: car, speed: car.speed, steer: 0, obstacles: grid, tracks });
+    }
+    const goal = layer.limit(target);
+    if (goal < target - 0.5) capped++;
+    minCap = Math.min(minCap, layer.out.cap);
+    pid.update(goal, car.speed, STEP, ctl);
+    // Full braking counts above 10 km/h: the last metre of a stop is measured in 0.25 m path steps,
+    // so the needed deceleration jumps there and the layer finishes the stop firmly.
+    if (layer.out.brake && car.speed > 2.8) brakes++;
+    layer.apply(ctl, car.speed, VEHICLE.brakeDecel);
+    car.step(ctl);
+  }
+  return { car, brakes, capped, minCap, layer };
+}
+
+test('a stopped car ahead: from 50 km/h the car stops before it', () => {
+  const at = 70;                                       // the stopped car's centre, 70 m ahead
+  const r = drive({ speed: 50 / 3.6, seconds: 25, scene: (t, grid, tracks) => {
+    box(grid, at, 0, 4.6, 1.9);                          // seen once it is within the grid
+    tracks.push({ cls: CLASS.car, px: at, pz: 0, vx: 0, vz: 0 });   // tracked from farther out
+  } });
+  const gap = at - 2.3 - (r.car.x + FRONT);
+  console.log(`  stopped ${gap.toFixed(2)} m behind it, speed ${r.car.speed.toFixed(2)} m/s, ${r.brakes} hard-brake steps`);
+  assert.ok(r.car.speed < 0.05, 'standing');
+  assert.ok(gap > 0.5 && gap < 4, `${gap.toFixed(2)} m behind`);
+  assert.equal(r.brakes, 0, 'stopped at a comfortable rate, without the hard brake above 10 km/h');
+});
+
+test('the same stopped car seen only by the depth image (no track): stops before it from 30 km/h', () => {
+  const at = 50;
+  const r = drive({ speed: 30 / 3.6, seconds: 25, scene: (t, grid) => box(grid, at, 0, 4.6, 1.9) });
+  const gap = at - 2.3 - (r.car.x + FRONT);
+  console.log(`  stopped ${gap.toFixed(2)} m behind it`);
+  assert.ok(r.car.speed < 0.05 && gap > 0.5 && gap < 4, `${gap.toFixed(2)} m, ${r.car.speed.toFixed(2)} m/s`);
+});
+
+test('a pedestrian stepping into the path triggers braking, and the car does not reach them', () => {
+  // 25 m ahead, 4 m to the right, walking left at 1.4 m/s: in the band (±1.25 m) from about 2 s.
+  let minGap = Infinity;
+  const r = drive({ speed: 40 / 3.6, seconds: 8, scene: (t, grid, tracks) => {
+    const pz = 4 - 1.4 * t;
+    if (pz > -4) tracks.push({ cls: CLASS.pedestrian, px: 25, pz, vx: 0, vz: -1.4 });
+  } });
+  // Closest approach: step again, recording the bumper to the walker while they are in the lane.
+  const car = new Vehicle({ x: 0, z: 0, heading: 0, speed: 40 / 3.6 });
+  const pid = new SpeedController(), ctl = { steer: 0, throttle: 0, brake: 0 }, layer = new SafetyLayer(CAR), tracks = [];
+  let braked = false;
+  for (let t = 0; t < 8; t += STEP) {
+    const pz = 4 - 1.4 * t;
+    tracks.length = 0;
+    if (pz > -4) tracks.push({ cls: CLASS.pedestrian, px: 25, pz, vx: 0, vz: -1.4 });
+    layer.check({ pose: car, speed: car.speed, steer: 0, tracks });
+    pid.update(layer.limit(40 / 3.6), car.speed, STEP, ctl);
+    if (layer.apply(ctl, car.speed, VEHICLE.brakeDecel)) braked = true;
+    car.step(ctl);
+    if (Math.abs(pz) < CAR.width / 2 + 0.5) minGap = Math.min(minGap, 25 - (car.x + FRONT));
+  }
+  console.log(`  capped for ${r.capped} steps, lowest cap ${r.minCap.toFixed(2)} m/s; while the walker was in the lane the bumper stayed ${minGap.toFixed(2)} m short`);
+  assert.ok(r.capped > 0 || braked, 'the layer acted');
+  assert.ok(minGap > 0.5, 'the car never reached the walker');
+});
+
+test('a parked car beside the path and a walker on the pavement change nothing', () => {
+  const r = drive({ speed: 40 / 3.6, seconds: 6, scene: (t, grid, tracks) => {
+    box(grid, 30, 2.6, 4.6, 1.9);                         // parked: its inner side 1.65 m from our centre line
+    box(grid, 45, -2.8, 4.6, 1.9);                        // and one on the other side
+    tracks.push({ cls: CLASS.car, px: 30, pz: 2.6, vx: 0, vz: 0 });
+    tracks.push({ cls: CLASS.pedestrian, px: 40, pz: 5, vx: 1.4, vz: 0 });   // walking along the pavement
+  } });
+  console.log(`  capped steps ${r.capped}, hard-brake steps ${r.brakes}, speed at the end ${r.car.speed.toFixed(2)} m/s`);
+  assert.equal(r.capped, 0);
+  assert.equal(r.brakes, 0);
+  assert.ok(r.car.speed > 40 / 3.6 - 0.3);
+});
+
+test('points over the car (a crown or a signal arm) and kerbs are not obstacles', () => {
+  const grid = new ObstacleGrid();
+  grid.setPose({ x: 0, z: 0, heading: 0 });
+  // A frame looking straight ahead whose pixels hit points at 2.8 m and 0.1 m height, 15 m away.
+  // A camera at height y looking along the car's heading (+x): its −z axis is world +x, its x axis
+  // world +z (right). Every pixel hits a point 15 m ahead at about the camera's own height.
+  const W = 4, H = 2, depth = new Float32Array(W * H).fill(15);
+  const cam = (y) => ({ width: W, height: H, depth, tanHalf: Math.tan(0.01), matrix: new Float64Array([0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, y, 0, 1]) });
+  grid.paintFrame(cam(2.8), { x: 0, z: 0, heading: 0 });          // a crown or a signal arm
+  assert.equal(grid.count.reduce((a, b) => a + b, 0), 0);
+  grid.paintFrame(cam(0.1), { x: 0, z: 0, heading: 0 });          // kerb height
+  assert.equal(grid.count.reduce((a, b) => a + b, 0), 0);
+  const mid = cam(1.0);
+  grid.paintFrame(mid, { x: 0, z: 0, heading: 0 });
+  assert.ok(grid.count.reduce((a, b) => a + b, 0) >= W * H - 1, 'points at 1 m count');
+});
+
+test('a red head tracked ahead stops the car at its line; a green one does not', () => {
+  const car = new Vehicle({ x: 0, z: 0, heading: 0, speed: 50 / 3.6 });
+  const pid = new SpeedController(), ctl = { steer: 0, throttle: 0, brake: 0 }, layer = new SafetyLayer(CAR);
+  const head = 60;                                      // the post beside the stop line, 60 m ahead
+  for (let t = 0; t < 25; t += STEP) {
+    layer.check({ pose: car, speed: car.speed, steer: 0, light: { cls: CLASS.red, distance: head - car.x } });
+    pid.update(layer.limit(50 / 3.6), car.speed, STEP, ctl);
+    layer.apply(ctl, car.speed, VEHICLE.brakeDecel);
+    car.step(ctl);
+  }
+  const line = head - (car.x + FRONT);
+  console.log(`  red: stopped with the bumper ${line.toFixed(2)} m before the line`);
+  assert.ok(car.speed < 0.05 && line > 0 && line < SAFETY.lineGap + 1.5, `${line.toFixed(2)} m`);
+  const green = new SafetyLayer(CAR).check({ pose: { x: 0, z: 0, heading: 0 }, speed: 13, steer: 0, light: { cls: CLASS.green, distance: 30 } });
+  assert.equal(green.cap, Infinity);
+});
+
+test('the band follows the steering: an obstacle on the inside of a curve counts, one straight ahead does not', () => {
+  const layer = new SafetyLayer(CAR), grid = new ObstacleGrid();
+  grid.setPose({ x: 0, z: 0, heading: 0 });
+  // Steering right at 0.2 rad: 14 m radius at the wheels, 19 m after the lane-keeping dead band.
+  const steer = 0.2, R = 1 / (Math.tan(steer) / CAR.wheelbase - SAFETY.straightK);
+  const ang = 0.8, ax = R * Math.sin(ang), az = R * (1 - Math.cos(ang));
+  box(grid, ax + Math.cos(ang) * FRONT, az + Math.sin(ang) * FRONT, 1, 1);
+  const curved = layer.check({ pose: { x: 0, z: 0, heading: 0 }, speed: 8, steer, obstacles: grid });
+  assert.equal(curved.cause, 'obstacle', 'the obstacle on the arc is found');
+  const grid2 = new ObstacleGrid();
+  grid2.setPose({ x: 0, z: 0, heading: 0 });
+  box(grid2, 25, 0, 1, 1);                              // straight ahead, off the curve
+  const off = layer.check({ pose: { x: 0, z: 0, heading: 0 }, speed: 8, steer, obstacles: grid2 });
+  assert.equal(off.cause, null, 'straight ahead is not on the path');
+});
+
+test('lane keeping does not bend the band onto the kerb, and a turn ends in a straight line', () => {
+  const layer = new SafetyLayer(CAR), pose = { x: 0, z: 0, heading: 0 };
+  // A lamp post 0.5 m behind the kerb of a 3.5 m lane: 2.25 m right of the lane centre, 20 m ahead.
+  // A 1° correction held as an arc would put the band on it (2.4 m off at 20 m).
+  const grid = new ObstacleGrid();
+  grid.setPose(pose);
+  box(grid, 20, 2.25, 0.3, 0.3);
+  const keep = layer.check({ pose, speed: 11, steer: 0.035, obstacles: grid });
+  assert.equal(keep.cause, null, `lamp post flagged at ${keep.distance} m`);
+  // A right turn at 0.4 rad (a junction): after the quarter circle the band runs straight on,
+  // along the new heading, and finds what is there, not what a full circle would reach.
+  const turn = layer.check({ pose, speed: 4, steer: 0.4, obstacles: null });
+  const a = layer.axle(40, { f: 0, r: 0, dh: 0 });
+  assert.ok(Math.abs(a.dh - Math.PI / 2) < 1e-9, `heading change ${a.dh}`);
+  const R = 1 / turn.curvature;
+  assert.ok(Math.abs(a.f - R) < 1e-6 && Math.abs(a.r - (R + 40 - (Math.PI / 2) * R)) < 1e-6, JSON.stringify(a));
+});

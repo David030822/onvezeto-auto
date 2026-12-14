@@ -62,6 +62,17 @@ test('options: size, field of view and far apply (oblique view, off-centre pixel
   assert.ok(worstWorld < 0.1);
 });
 
+test('whole frames of ground and box: no pixel loses a step of the packed depth', async () => {
+  // Car-camera height looking along the ground, from several places, so that lines of equal depth
+  // sweep across the image.
+  const poses = [];
+  for (let k = 0; k < 6; k++) poses.push([[0.37 * k, 1.7, 12 + 0.61 * k], [0.37 * k, 1.0, 0]]);
+  const r = await page.evaluate((p) => window.__rgbd.wholeFrame('default', p), poses);
+  console.log(`  ${r.checked} pixels, ${r.bad} off by more than 0.25 m, worst ${r.worst.toFixed(3)} m ${JSON.stringify(r.samples)}`);
+  assert.ok(r.checked > 50000, `only ${r.checked} pixels checked`);
+  assert.ok(r.bad <= r.checked * 0.002, `${r.bad} pixels off`);   // silhouette edges of the box only
+});
+
 test('empty pixels decode as far; colour rows are bottom-up via pixelIndex()', async () => {
   const r = await probe('default', [0, 1, 10], [0, 1, 0]);
   assert.ok(r.topDepth > r.far - 1, `sky depth ${r.topDepth}`);

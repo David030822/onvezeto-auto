@@ -434,6 +434,14 @@ try {
         if (!(dvApp.phase === 'run' && dvApp.driver === 'net')) fail(`drive-quick: after the run the network should drive (${dvApp.phase}, ${dvApp.driver})`);
         const live = await dvPage.waitForFunction(() => window.__app.driveLive.actions > 3, null, { timeout: 60000 }).then(() => true, () => false);
         if (!live) fail(`drive-quick: no live answers from the driving worker (${JSON.stringify(await dvPage.evaluate(() => window.__app.driveLive))})`);
+        // The safety layer (M5.5, #94) rides along: reported with the drive, and its band and state
+        // in the "what the AI sees" panel once a new wide image has arrived.
+        if (!(d.safety && d.safety.on && Number.isInteger(d.safety.interventions))) fail(`drive-quick: no safety report ${JSON.stringify(d.safety)}`);
+        await dvPage.keyboard.press('i');
+        const line = await dvPage.waitForFunction(() => { const e = document.getElementById('ai-safety'); return !e.hidden && /^Biztonsági réteg: (szabad az út|legfeljebb \d+ km\/h|vészfékez)/.test(e.textContent) && e.textContent; }, null, { timeout: 60000 })
+          .then((h) => h.jsonValue(), () => null);
+        if (!line) fail(`drive-quick: the panel shows no safety state (${await dvPage.evaluate(() => document.getElementById('ai-safety').outerHTML)})`);
+        else console.log(`drive-quick: safety ${JSON.stringify(d.safety)}; panel: "${line}"`);
         console.log(`drive-quick: ${tr.trainSamples} samples (${tr.validationSamples} held out), ${tr.epochs} epochs in ${tr.seconds} s ` +
           `(loss ${c[0].loss} → ${c[c.length - 1].loss}, validation steering ${tr.validation.steerMae}, speed ${tr.validation.speedMae} m/s); ` +
           `drove ${d.km} km in ${d.seconds} s, lateral mean ${d.lateral.mean} m, max ${d.lateral.max} m, ${d.rescues} rescues, ${d.actMs} ms per answer`);
