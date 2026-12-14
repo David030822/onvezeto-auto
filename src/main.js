@@ -411,13 +411,14 @@ function noteSafety(acted, out) {
   safetyQuiet = 0;
 }
 /** A new wide image: the safety layer's obstacles and tracks from it, around the car as it is now. */
-function paintSafety(tracks) {
+function paintSafety(tracks, from = rig.frames.wide) {
   if (!safetyOn()) return;
   // An image taken more than 5 m from where the car is now (the car was put somewhere else while
   // it was in flight, __app.placeCar) shows another place: wait for the next one. Driving, the car
-  // moves about 2.5 m during a read-back at 70 km/h.
-  const f = rig.frames.wide;
-  if (Math.hypot(f.x - vehicle.x, f.z - vehicle.z) > 5) return;
+  // moves about 2.5 m during a read-back at 70 km/h. `from` is where the image was taken: the
+  // rig's record for the frame loop's asynchronous images, the car's pose for the synchronous
+  // ones of a scored drive (captureAt does not update the rig's record).
+  if (Math.hypot(from.x - vehicle.x, from.z - vehicle.z) > 5) return;
   safetyGrid.paintFrame(rig.cams.wide, vehicle);
   state.safety.gridMs = +safetyGrid.ms.toFixed(2);
   safetyTracks = tracks;
@@ -916,7 +917,7 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
     g.clear();
     g.paintFrame(rig.cams.wide, vehicle);
     g.paintTracks(tracks, vehicle);
-    paintSafety(tracks);
+    paintSafety(tracks, pose);
     const tc = performance.now();
     const a = await driving.actNow((buf) => driveInputs(buf, g.data, tracks, pose));
     ms += performance.now() - tc;
