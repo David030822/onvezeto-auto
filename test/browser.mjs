@@ -445,7 +445,8 @@ async function skyChecks() {
     return { sky: { ...a.sky }, text: document.getElementById('st-sky').textContent, calls: a.drawCalls, fps: a.fps, wide: w ? w.done : null };
   });
   await page.screenshot({ path: 'shot-night.png' });
-  await page.waitForTimeout(3000);
+  // The wide camera runs at 0.2–0.5 Hz on a software GPU: wait for its next frame.
+  if (night.wide !== null) await page.waitForFunction((n) => window.__app.perception.live.wide.done > n, night.wide, { timeout: 30000 }).catch(() => {});
   const wide = await page.evaluate(() => { const w = window.__app.perception.live.wide; return w ? w.done : null; });
   await page.keyboard.press('n');                                  // night → day
   const day = await page.evaluate(() => ({ sky: { ...window.__app.sky }, text: document.getElementById('st-sky').textContent }));
