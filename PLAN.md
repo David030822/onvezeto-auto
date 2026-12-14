@@ -478,6 +478,17 @@ rescues as their measure.
 **M7 — Polish.** WebXR cockpit mode, day and night, more classes (cyclists, signs),
 documentation, a hosted demo.
 
+M7.1 (#124), David's test of the merged build: the car sometimes stopped and stayed stopped. On
+the default page (network driving, cloud container), standstills over 3 s and their causes,
+before: two holds on a remembered red of 38.5 s and 19.4 s (`redHold` 40 s after a red read
+anywhere, a sign or a tree included), and 15 stops of about 3.8 s against an obstacle while
+drifted 0.6–2 m off the route, each ended by a stall rescue. Changes: the network's safety layer
+reads lights through the sat-nav's map as the guardian does (only this lane's head at a
+signalled junction; `#netunmapped` for the old reading); `redHold` 20 s (a red phase lasts at
+most 27 s and a car standing at the line sees its head through it); the safety driver also takes
+the wheel from standing. About 260 simulated s each: rescues 17 → 3 (stall rescues 15 → 1),
+red holds 2 → 0; the remaining stops were behind a real car (7.9 s) and against a lamp post.
+
 ## 6. Risks
 
 | Risk | Plan |
