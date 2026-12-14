@@ -325,12 +325,13 @@ async function guardianChecks(page) {
   const at = await page.evaluate(() => ({ ...window.__app.car }));
   await page.waitForTimeout(3000);                                  // the key still held
   const after = await page.evaluate(() => ({ car: { ...window.__app.car }, collisions: window.__app.events.counts.collision,
-    manual: window.__app.safety.manual, last: window.__app.events.list.filter((e) => e.type === 'safety').slice(-1)[0] }));
+    manual: window.__app.safety.manual, last: window.__app.events.list.filter((e) => e.type === 'safety').slice(-1)[0],
+    hits: window.__app.events.list.filter((e) => e.type === 'collision').slice(-4) }));
   await page.keyboard.up('ArrowUp');
   const crept = Math.hypot(after.car.x - at.x, after.car.z - at.z);
   const gap = Math.hypot(pick.x - at.x, pick.z - at.z) - 4.6;       // rear axle to rear axle, less a car's length: bumper to bumper
   if (!stopped) fail(`guardian: with the throttle held the car did not come to a stop with an intervention (${JSON.stringify(after)})`);
-  else if (after.collisions !== before.collisions) fail(`guardian: ${after.collisions - before.collisions} collisions`);
+  else if (after.collisions !== before.collisions) fail(`guardian: ${after.collisions - before.collisions} collisions (${JSON.stringify(after.hits)})`);
   else if (crept > 0.3) fail(`guardian: the car crept ${crept.toFixed(2)} m with the throttle held`);
   else if (!(after.last && after.last.driver === 'manual')) fail(`guardian: no safety event for the manual driver (${JSON.stringify(after.last)})`);
   else console.log(`guardian: full throttle at a car broken down 30 m ahead, stopped about ${gap.toFixed(1)} m behind it (${after.last.cause}), ${after.manual - before.manual} intervention(s), no collision`);
@@ -568,6 +569,8 @@ try {
         const t0 = d.trainingBefore, t1 = d.trainingAfter;
         if (!(d.collect.samples === 200 && t1.trainSamples + t1.validationSamples === t0.trainSamples + t0.validationSamples + 200)) fail(`dagger-quick: sets ${JSON.stringify({ c: d.collect.samples, t0, t1 })}`);
         if (!(d.before.answers > 100 && d.after.answers > 100 && d.before.cars === 30)) fail(`dagger-quick: drives ${JSON.stringify({ b: d.before, a: d.after })}`);
+        // The lamps follow the lights during a scored drive (the frame loop does not run then).
+        if (!(d.before.lampUpdates >= d.before.answers && d.after.lampUpdates >= d.after.answers)) fail(`dagger-quick: lamps updated ${d.before.lampUpdates} / ${d.after.lampUpdates} times`);
         console.log(`dagger-quick: ${d.collect.samples} states labelled in ${d.collect.simulatedSeconds} simulated s (${d.collect.rescues} rescues); ` +
           `retrained on ${t1.trainSamples} + ${t1.validationSamples}; 15 s scores: rescues ${d.before.rescues} → ${d.after.rescues}, lateral ${d.before.lateral.mean} → ${d.after.lateral.mean} m`);
       }

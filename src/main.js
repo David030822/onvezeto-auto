@@ -280,9 +280,12 @@ function stepCar(dt) {
         }
       } else if (state.driver === 'net') ctl = netControls();
       else if (badScript) ctl = guardManual(badScript());
-      else if (state.viewMode === 'free') ctl = IDLE;
-      else if (gamepad.active) ctl = guardManual(gamepad.update(vehicle.speed, driveKeys.gear, VEHICLE));
-      else ctl = guardManual(driveKeys.update(vehicle.speed, VEHICLE));
+      else {
+        followManual();
+        if (state.viewMode === 'free') ctl = IDLE;
+        else if (gamepad.active) ctl = guardManual(gamepad.update(vehicle.speed, driveKeys.gear, VEHICLE));
+        else ctl = guardManual(driveKeys.update(vehicle.speed, VEHICLE));
+      }
       vehicle.step(ctl);
       if (traffic) traffic.step(simClock);
     }
@@ -335,6 +338,16 @@ function showDriverToast(mode) {
   state.toast = el.textContent;
 }
 const IDLE = { steer: 0, throttle: 0, brake: 0.3 };
+// Other cars see ours through the expert's place on its route (traffic.js locate), which only
+// moved while the expert or the network drove: a car driven by hand stood, for the traffic, where
+// the person took over, and cars drove into it (found by the M6 browser test). By hand the expert
+// now follows the car along its route, and a new route is planned from where the car is once it
+// is more than 3 m off it (at most once a second).
+let followAt = -Infinity;
+function followManual() {
+  expert.update(vehicle);
+  if (Math.abs(expert.lateral) > 3 && simClock - followAt > 1) { followAt = simClock; replanExpert(); }
+}
 // Tests put the car somewhere, standing (the guardian test drives it at a parked car, M6.1). The
 // sensors start over: the safety layer waits for an image taken from there.
 state.placeCar = (x, z, heading) => {
@@ -967,8 +980,14 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
     if ((steps & 7) === 0) lat.push(e);
   };
   const t0 = performance.now();
+  let lampUpdates = 0;
   while (simClock - startClock < seconds && !(rec && rec.full)) {
     pose.t = simClock; pose.x = vehicle.x; pose.z = vehicle.z; pose.heading = vehicle.heading;
+    // The lamps show the lights' state now. The frame loop, which otherwise sets them, does not
+    // run during a scored drive: without this the cameras saw the lamps as they were when the
+    // drive began, for the whole drive (found in the M6 work; scores and DAgger rounds before
+    // that were taken with frozen lamps).
+    if (signals) { signals.update(simClock); lampUpdates++; }
     rig.captureAt('wide', vehicle.x, vehicle.z, vehicle.heading);
     if (runner) {
       rig.captureAt('narrow', vehicle.x, vehicle.z, vehicle.heading);
@@ -1016,7 +1035,7 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
     seconds, wallSeconds: +((performance.now() - t0) / 1000).toFixed(1), km: +km.toFixed(3),
     meanSpeedKmh: +((km * 3600) / seconds).toFixed(1),
     lateral: { mean: +(latSum / Math.max(1, steps)).toFixed(3), p95: +(lat[Math.floor(0.95 * (lat.length - 1))] || 0).toFixed(3), max: +latMax.toFixed(3), over1m: +(latOver / Math.max(1, steps)).toFixed(4) },
-    rescues: state.driveLive.rescues,
+    rescues: state.driveLive.rescues, lampUpdates,
     kmPerRescue: state.driveLive.rescues ? +(km / state.driveLive.rescues).toFixed(3) : null,
     junctions, answers, steerMaeVsExpert: +(steerErr / Math.max(1, answers)).toFixed(4), speedMaeVsExpert: +(speedErr / Math.max(1, answers)).toFixed(3),
     actMs: +(ms / Math.max(1, answers)).toFixed(2), collisions: events.counts.collision - crashesBefore,
