@@ -28,7 +28,9 @@ export const SAFETY = Object.freeze({
   margin: 0.2,           // m added to each side of the car's width for the band (a lamp post stands 2.25 m
                          // from the centre of a 3.5 m lane, so 0.3 already flagged posts when the car sat off-centre)
   stopGap: 2,            // m kept to an obstacle when stopping for it
-  lineGap: 1,            // m kept before a red light's line (the post stands beside the line)
+  lineGap: 3,            // m kept before a red light's line. The head stands beside the line, 3.3–3.9 m
+                         // up: from 1 m before it, it is above both cameras' view and the car never saw
+                         // it turn green (M5 exit run); from 3 m the wide camera still has it.
   // The speed cap plans a stop at `decel`. Above the cap the layer brakes itself, as hard as the stop
   // needs (a speed controller following a falling target lags about 1 m/s behind it); when that
   // is more than `hardDecel`, or the time to collision is under `hardTtc` without the car slowing
@@ -49,6 +51,7 @@ export const SAFETY = Object.freeze({
   along: { [CLASS.car]: 2.4, [CLASS.pedestrian]: 0.5 },
   across: { [CLASS.car]: 1.1, [CLASS.pedestrian]: 0.5 },
   moving: 1,             // m/s: tracks faster than this are taken from the tracker, not the depth image
+  trackFrom: 30,         // m along the path: nearer, a standing track counts only where the depth image agrees
   // The guardian under a person (M6.1): the throttle is cut this close below the cap (m/s), and
   // below holdBelow (m/s, cap and speed) the brake is held at `hold` so the car stays put.
   throttleCut: 0.5,
@@ -130,6 +133,7 @@ export class SafetyLayer {
     this._moving = [];
     this._pt = { x: 0, z: 0 };
     this._ax = { f: 0, r: 0, dh: 0 };
+    this._ax2 = { f: 0, r: 0, dh: 0 };
     this._red = { active: false, x: 0, z: 0, t: 0, cls: 0 };
     this._light = { cls: 0, distance: 0 };
   }
@@ -174,6 +178,14 @@ export class SafetyLayer {
         const dx = px - fx, dz = pz - fz;
         const along = dx * c + dz * sn, across = -dx * sn + dz * c;
         if (along > -ra && along < ra && Math.abs(across) < half + o.across[tr.cls]) {
+          // A standing track within the depth image's reach counts only where the depth image
+          // also shows something in the band, from here to the far end of its footprint: the
+          // tracker puts a car's centre on its near side (detect.js takes the nearest depth in
+          // the window), so a car parked in a bay was tracked 1.7 m from the lane's centre and
+          // held the car behind nothing (M5 exit run). Moving tracks are trusted: their points in
+          // the depth image are where they were, not where they will be.
+          if (obstacles && s < o.trackFrom && Math.hypot(tr.vx || 0, tr.vz || 0) < o.moving
+            && !this._bandBlocked(pose, s, s + along + ra + o.step, obstacles)) continue;
           // The bumper met the footprint's near edge between this sample and the last one; take
           // the distance to that edge rather than the 0.25 m sample, so the needed deceleration
           // does not jump by a step's worth at the end of a stop.
@@ -254,6 +266,21 @@ export class SafetyLayer {
 
   /** Deceleration (m/s²) needed to stop from v within d metres; Infinity once d is used up. */
   _needs(v, d) { return v < 0.3 ? 0 : d > 0.05 ? (v * v) / (2 * d) : Infinity; }
+
+  /** Whether the depth image shows an obstacle across the band between path distances s0 and s1. */
+  _bandBlocked(pose, s0, s1, obstacles) {
+    const o = this.o, half = this.half, ax = this._ax2;
+    const ch = Math.cos(pose.heading), sh = Math.sin(pose.heading);
+    for (let s = s0; s <= s1 + 1e-9; s += o.step) {
+      this.axle(s, ax);
+      const h = pose.heading + ax.dh, c = Math.cos(h), sn = Math.sin(h);
+      const fx = pose.x + ch * ax.f - sh * ax.r + c * this.front, fz = pose.z + sh * ax.f + ch * ax.r + sn * this.front;
+      for (let w = -half + o.cell / 2; w <= half - o.cell / 2 + 1e-9; w += o.cell) {
+        if (obstacles.blocked(fx - sn * w, fz + c * w)) return true;
+      }
+    }
+    return false;
+  }
 
   _onMovingTrack(x, z) {
     for (const tr of this._moving) {
