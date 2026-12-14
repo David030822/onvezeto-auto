@@ -12,7 +12,8 @@
     "sim": "node bench/sim.mjs",
     "test:browser": "node build.mjs && node test/browser.mjs",
     "pretrain": "node tools/pretrain.mjs",
-    "drive-eval": "node tools/drive-eval.mjs"
+    "drive-eval": "node tools/drive-eval.mjs",
+    "bad-driver": "node tools/bad-driver.mjs"
   },
   "dependencies": {
     "three": "^0.187.0"

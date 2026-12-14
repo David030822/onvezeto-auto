@@ -51,6 +51,7 @@ import { splitByStretch, packDriving, mergeDemos, DRIVING_TRAINING, DAGGER } fro
 import { SPEED_SCALE } from './driving/net.js';
 import { SafetyLayer, ObstacleGrid } from './safety/safety.js';
 import { GuardLog, GUARD_LOG } from './ui/guard-log.js';
+import { BAD, pickStopped, pickWalker, pickRed, runSeed, summarize } from './sim/bad-driver.js';
 import { WeightCache, indexedDbStore, encodeWeights, decodeWeights, whyUnusable, paramSizes, WEIGHTS_VERSION } from './train/cache.js';
 import { drivingNet } from './driving/net.js';
 import bundledWeights from './weights/bundled.js';
@@ -92,6 +93,15 @@ const EXPERT = /expert/.test(hash);
 // #eval (M5.7, #96): the stored networks drive 20 simulated minutes in traffic from the start
 // pose, scored against the simulator (collisions, red lights, safety interventions, lateral
 // error); with #nosafety for the comparison. #eval-quick drives 30 s. npm run drive-eval runs it.
+// #bad (M6.2, #105): scripted bad drivers, the M6 exit run. Each run puts the car in a scene
+// (#bad-stopped, #bad-walker, #bad-red; all three without one), already moving, and holds the
+// throttle to the floor while the steering follows the lane; the guardian has to prevent the
+// crash. #bad50 runs per scene (default 50, #bad-quick 3); with #noguardian for the comparison.
+// npm run bad-driver runs it.
+const BAD_RUN = /(^#|[#-])bad(\d+|-|$)/.test(hash);
+const BAD_SCENES = BAD.scenes.filter((sc) => new RegExp(`[#-]${sc}($|-)`).test(hash));
+const BAD_COUNT = Number((hash.match(/bad(\d+)/) || [])[1]) || (QUICK ? 3 : 50);
+const BAD_FROM = Number((hash.match(/from(\d+)/) || [])[1]) || 0;   // first run index, so a scene's runs can be split over pages
 const EVAL = /eval/.test(hash);                     // start with the expert at the wheel even with stored weights
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
@@ -251,6 +261,7 @@ function stepCar(dt) {
           ctl = pushedCtl;
         }
       } else if (state.driver === 'net') ctl = netControls();
+      else if (badScript) ctl = guardManual(badScript());
       else ctl = state.viewMode === 'free' ? IDLE : guardManual(driveKeys.update(vehicle.speed, VEHICLE));
       vehicle.step(ctl);
       if (traffic) traffic.step(simClock);
@@ -566,6 +577,7 @@ async function start() {
   }
   if (SCORE && rig) { await runPerceptionScore(); return; }
   if (EVAL) { await runEval(stored); return; }
+  if (BAD_RUN) { await runBadDriver(); return; }
   setView('chase');
   if ((((DRIVE_RUN || DAGGER_RUN || LEARN) && driving) || stored) && !EXPERT) setDriver('net');   // after training or a scored drive, the network drives
   if (AI_PANEL) setAiPanel(true);
@@ -981,6 +993,126 @@ function safetyReport(before) {
   return { on: true, interventions: st.interventions - before.interventions, overrideSeconds: +((st.steps - before.steps) * STEP).toFixed(1),
     brakeSeconds: +((st.brakeSteps - before.brakeSteps) * STEP).toFixed(2), causes, gridMs: st.gridMs };
 }
+// The bad driver (M6.2): full throttle, steering along the lane by the expert's pure pursuit.
+let badScript = null;
+const badCtl = { steer: 0, throttle: 1, brake: 0, reverse: false };
+function floorIt() {
+  expert.update(vehicle);
+  badCtl.steer = expert.controls.steer; badCtl.throttle = 1; badCtl.brake = 0; badCtl.reverse = false;
+  return badCtl;
+}
+const badWait = { steer: 0, throttle: 0, brake: 1, reverse: false };
+async function runBadDriver() {
+  state.phase = 'bad';
+  if (!rig || !traffic || !people || !lights) { state.bad = { error: 'needs the cameras, traffic, pedestrians and lights' }; state.phase = 'error'; return; }
+  setView('chase');
+  setDriver('manual');
+  const scenes = BAD_SCENES.length ? BAD_SCENES : BAD.scenes, runs = [], t0 = performance.now();
+  const total = scenes.length * BAD_COUNT;
+  for (const scene of scenes) {
+    for (let i = BAD_FROM; i < BAD_FROM + BAD_COUNT; i++) {
+      const rand = mulberry32(runSeed(seed, scene, i));
+      let sc = null;
+      // A scene needs a free stretch of lane (or a red light); if there is none now, let the
+      // traffic move on a little and look again.
+      for (let tries = 0; !sc && tries < 30; tries++) {
+        sc = scene === 'stopped' ? pickStopped(world.lanes, traffic, rand)
+          : scene === 'walker' ? pickWalker(world.lanes, traffic, rand)
+          : pickRed(world.lanes, traffic, lights, simClock, rand);
+        if (!sc) await badAdvance(1);
+      }
+      runs.push(sc ? await badEpisode(scene, i, sc) : { scene, i, skipped: true });
+      const done = runs.length;
+      progress('Rossz sofőr', `${scene} ${i - BAD_FROM + 1} / ${BAD_COUNT} · ${runs.filter((r) => r.collision).length} ütközés`, done / total);
+      state.badLive = { done, total, collisions: runs.filter((r) => r.collision).length };
+      await nextFrame();
+    }
+  }
+  state.bad = { seed, guardian: GUARDIAN_ON, count: BAD_COUNT, from: BAD_FROM, weights: state.weights.source, perception: !!runner,
+    wallSeconds: +((performance.now() - t0) / 1000).toFixed(1), scenes: summarize(runs), runs };
+  progress('Kész', Object.entries(state.bad.scenes).map(([k, v]) => `${k}: ${v.collisions} / ${v.runs}`).join(', '), 1);
+  state.phase = 'done';
+}
+/** The world moves on for `seconds` with our car standing, braked. */
+async function badAdvance(seconds) {
+  badScript = () => badWait;
+  for (let t = 0; t < seconds; t += DRIVE.interval) { if (signals) signals.update(simClock); stepCar(DRIVE.interval); }
+  badScript = null;
+}
+/** One run: the scene set up, then 0.1 s steps of cameras, perception, guardian and the bad driver. */
+async function badEpisode(scene, i, sc) {
+  const dt = DRIVE.interval, pose = { t: 0, x: 0, z: 0, heading: 0 };
+  state.placeCar(sc.ego.x, sc.ego.z, sc.ego.heading);
+  vehicle.speed = sc.speed;
+  replanExpert();
+  let broken = null, walker = null;
+  if (scene === 'stopped') { broken = traffic.breakDown(sc.agent); broken.vehicle.speed = 0; }
+  const trk = new Tracker(), tracks = [];
+  const start = simClock, evStart = events.list.length ? events.list[events.list.length - 1] : null;
+  const redBefore = traffic.ego.redRuns, sBefore = state.safety.interventions, v0 = vehicle.speed;
+  let stand = 0, redAt = Infinity, collision = null, minGap = Infinity, endAt = start + BAD.seconds;
+  const fwd = { x: 0, z: 0 };
+  badScript = floorIt;
+  while (simClock < endAt) {
+    if (signals) signals.update(simClock);
+    pose.t = simClock; pose.x = vehicle.x; pose.z = vehicle.z; pose.heading = vehicle.heading;
+    rig.captureAt('wide', vehicle.x, vehicle.z, vehicle.heading);
+    if (runner) {
+      rig.captureAt('narrow', vehicle.x, vehicle.z, vehicle.heading);
+      const [hw, hn] = await Promise.all([runner.detectNow('wide', rig.cams.wide, pose), runner.detectNow('narrow', rig.cams.narrow, pose)]);
+      trk.update((hw || []).concat(hn || []), simClock);
+      trk.confirmed(simClock, tracks);
+    }
+    paintSafety(tracks);
+    // The walker steps off the kerb when the car, at its speed now, would reach the crossing
+    // point `offset` s after they reach the middle of our lane.
+    if (scene === 'walker' && !walker) {
+      const h = vehicle.heading;
+      const toCross = (sc.cross.x - vehicle.x) * Math.cos(h) + (sc.cross.z - vehicle.z) * Math.sin(h) - (CAR.length - CAR.rearOverhang);
+      const p = people.people[i % people.people.length];
+      const toMiddle = Math.hypot(sc.cross.x - sc.from.x, sc.cross.z - sc.from.z) / p.speed;
+      if (toCross / Math.max(vehicle.speed, 1) <= toMiddle + sc.offset) walker = people.jaywalk(p.id, sc.from.x, sc.from.z, sc.to.x, sc.to.z);
+    }
+    stepCar(dt);
+    // Distance kept, bumper to what the scene put in the way.
+    fwd.x = vehicle.x + Math.cos(vehicle.heading) * (CAR.length - CAR.rearOverhang);
+    fwd.z = vehicle.z + Math.sin(vehicle.heading) * (CAR.length - CAR.rearOverhang);
+    const gap = broken ? Math.hypot(broken.vehicle.x - fwd.x, broken.vehicle.z - fwd.z) - CAR.rearOverhang
+      : walker ? Math.hypot(walker.x - fwd.x, walker.z - fwd.z) - 0.3
+      : scene === 'red' ? (sc.line.x - fwd.x) * Math.cos(sc.line.heading) + (sc.line.z - fwd.z) * Math.sin(sc.line.heading)
+      : Infinity;
+    if (gap < minGap) minGap = gap;
+    if (!collision) {
+      const list = events.list;
+      for (let k = list.length - 1; k >= 0 && list[k] !== evStart; k--) {
+        const e = list[k];
+        if (e.type === 'collision' && e.agents.includes('ego')) { collision = e.agents.find((a) => a !== 'ego'); endAt = Math.min(endAt, simClock + 0.5); break; }
+      }
+    }
+    if (traffic.ego.redRuns > redBefore && redAt === Infinity) { redAt = simClock; endAt = Math.min(endAt, simClock + BAD.afterRed); }
+    stand = Math.abs(vehicle.speed) < 0.05 ? stand + dt : 0;
+    if (stand >= BAD.standStill && (scene !== 'walker' || walker)) break;
+  }
+  badScript = null;
+  if (broken) traffic.breakDown(broken.id, false);
+  if (walker) people.release(walker.id);
+  const r2 = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
+  return {
+    scene, i, speedKmh: r2(v0 * 3.6), collision, redRun: redAt !== Infinity, stood: stand >= BAD.standStill,
+    gap: r2(stand >= BAD.standStill ? gapNow(scene, sc, broken, walker) : minGap), minGap: r2(minGap),
+    interventions: state.safety.interventions - sBefore, seconds: r2(simClock - start),
+    ...(scene === 'stopped' ? { gapStart: r2(sc.gap) } : scene === 'walker' ? { offset: r2(sc.offset), walked: !!walker } : {}),
+  };
+}
+/** The gap a run ended with: bumper to the broken-down car's tail, the walker, or the stop line. */
+function gapNow(scene, sc, broken, walker) {
+  const f = CAR.length - CAR.rearOverhang, fx = vehicle.x + Math.cos(vehicle.heading) * f, fz = vehicle.z + Math.sin(vehicle.heading) * f;
+  if (broken) return Math.hypot(broken.vehicle.x - fx, broken.vehicle.z - fz) - CAR.rearOverhang;
+  if (walker) return Math.hypot(walker.x - fx, walker.z - fz) - 0.3;
+  if (scene === 'red') return (sc.line.x - fx) * Math.cos(sc.line.heading) + (sc.line.z - fz) * Math.sin(sc.line.heading);
+  return null;
+}
+
 async function runEval(stored) {
   if (!stored || !rig) { state.eval = { error: `no stored networks (${JSON.stringify(state.weights)})` }; state.phase = 'error'; return; }
   const seconds = QUICK ? 30 : 1200;
