@@ -68,6 +68,18 @@ export const SAFETY = Object.freeze({
   // until a green head is seen or the car is past the place. Only when check() is given the time.
   redMemory: 3,
   redHold: 40,
+  // Signalled junctions from the sat-nav's map (M6.2, decided with David on 2026-12-14): the map
+  // says where a junction has lights, never their colour, like the posted limit (CLAUDE.md rule 1).
+  // Approaching such a stop line, the car may cross it only once perception has seen that
+  // junction's head green; until then the cap plans a stop `signalGap` m before the line, as for a
+  // red head perception missed (the M4 exit run tracks 62% of the heads). A head counts for the
+  // line when it stands `signalNear`..`signalFar` m beyond it (the heads stand 3.3–3.9 m up).
+  // After `signalGiveUp` s standing at the line without a sighting (two light cycles' worth of
+  // green), perception is not going to see this head and the person is let go: logged, not silent.
+  signalGap: 1,
+  signalNear: -1,
+  signalFar: 10,
+  signalGiveUp: 50,
 });
 
 /** Depth points between lowY and highY, counted in 0.25 m cells around the pose they were taken at. */
@@ -136,6 +148,8 @@ export class SafetyLayer {
     this._ax2 = { f: 0, r: 0, dh: 0 };
     this._red = { active: false, x: 0, z: 0, t: 0, cls: 0 };
     this._light = { cls: 0, distance: 0 };
+    this.gaveUp = 0;                                   // signalled lines given up on (signalGiveUp)
+    this._sig = { active: false, x: 0, z: 0, green: false, since: -1, gaveUp: false };
   }
 
   /**
@@ -143,13 +157,16 @@ export class SafetyLayer {
    *   cap       the highest speed (m/s) from which the car can still stop before the first conflict
    *   ttc       time to collision at the present speed (s), Infinity without a conflict
    *   distance  how far the front bumper travels before the conflict (m)
-   *   cause     'obstacle' | 'car' | 'pedestrian' | 'red' | null
+   *   cause     'obstacle' | 'car' | 'pedestrian' | 'red' | 'signal' | null
    *   brake     true when the layer wants full braking now
    * @param {{pose: {x: number, z: number, heading: number}, speed: number, steer: number,
-   *          obstacles?: ObstacleGrid|null, tracks?: object[], light?: {cls: number, distance: number}|null}} s
+   *          obstacles?: ObstacleGrid|null, tracks?: object[], light?: {cls: number, distance: number}|null,
+   *          t?: number|null, signal?: number}} s
    *   steer is the commanded wheel angle in radians (positive to the right, as vehicle.js).
+   *   signal is the sat-nav's distance (m, from the pose along the lane) to the stop line of a
+   *   signalled junction ahead, Infinity when there is none; it needs t.
    */
-  check({ pose, speed, steer, obstacles = null, tracks = [], light = null, t = null }) {
+  check({ pose, speed, steer, obstacles = null, tracks = [], light = null, t = null, signal = Infinity }) {
     const o = this.o, out = this.out, v = Math.max(0, speed);
     if (t !== null) light = this._remember(light, pose, v, t);
     out.cap = Infinity; out.ttc = Infinity; out.distance = Infinity; out.cause = null; out.brake = false; out.need = 0;
@@ -229,7 +246,36 @@ export class SafetyLayer {
         if (this._needs(v, line) > o.hardDecel) out.brake = true;
       }
     }
+
+    // A signalled junction whose head has not been seen green: stop at its line. No full braking
+    // for it (the light is unknown, not known red); the cap and the guard's proportional brake do it.
+    if (t !== null && this._unconfirmed(signal, light, pose, v, t)) {
+      const line = signal - this.front - o.signalGap;
+      const cap = Math.sqrt(2 * o.decel * Math.max(0, line));
+      if (cap < out.cap) { out.cap = cap; out.cause = 'signal'; out.distance = Math.max(0, line); out.need = this._needs(v, line); }
+    }
     return out;
+  }
+
+  /** Whether the signalled line `signal` m ahead must still be stopped at (no green seen for it). */
+  _unconfirmed(signal, light, pose, v, t) {
+    const o = this.o, g = this._sig;
+    const line = signal - this.front - o.signalGap;
+    if (!Number.isFinite(signal) || line < -0.5) { g.active = false; return false; }
+    const x = pose.x + Math.cos(pose.heading) * signal, z = pose.z + Math.sin(pose.heading) * signal;
+    if (!g.active || Math.hypot(x - g.x, z - g.z) > 10) { g.active = true; g.green = false; g.since = -1; g.gaveUp = false; }
+    g.x = x; g.z = z;
+    if (light && light.distance - signal > o.signalNear && light.distance - signal < o.signalFar) {
+      if (light.cls === CLASS.green) g.green = true;
+      // Amber only takes the green back while a comfortable stop still fits; else the car clears.
+      else if (light.cls === CLASS.red || (light.cls === CLASS.yellow && line > (v * v) / (2 * o.decel))) g.green = false;
+    }
+    if (g.green || g.gaveUp) return false;
+    if (v < 0.3 && line < 1.5) {
+      if (g.since < 0) g.since = t;
+      if (t - g.since > o.signalGiveUp) { g.gaveUp = true; this.gaveUp++; return false; }
+    } else g.since = -1;
+    return true;
   }
 
   /** The light to act on: the one seen now, or a red one seen a moment ago (redMemory). */
@@ -248,7 +294,7 @@ export class SafetyLayer {
   }
 
   /** Forgets a remembered red light (the car was put somewhere else). */
-  forget() { this._red.active = false; }
+  forget() { this._red.active = false; this._sig.active = false; }
 
   /**
    * The rear axle after s m of the last check's path, in the car's frame at the check: forward f,
