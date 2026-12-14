@@ -416,7 +416,19 @@ page, depth image only while the bundled weights are a version behind). M6.3 (#1
 guardian's log on the HUD, over the hint line: a banner while the layer acts on the controls
 ("Lassítok: autó előttünk", "Vészfékezés", "Piros lámpa: várok" when it holds the car), the last
 four interventions with time, driver, action, cause, distance and speed, fading after 8 s and
-hidden after 20 s, and a counter in the status panel (manual / network). M6.4 (#107): the
+hidden after 20 s, and a counter in the status panel (manual / network). M6.2 (#105): signalled
+junctions from the map, decided with David on 2026-12-14 for the red heads perception misses (M4:
+62% from tracks). The sat-nav passes the distance to the stop line of a signalled junction in the
+car's lane and where the junction's signal posts stand (where lights are, never their colour);
+within 80 m of it the guardian lets the car cross only once perception has seen this lane's head
+green, else it plans a stop 1 m before the line ("Lámpás csomópont: zöldre várok"). A tracked
+head is this lane's only when the nearest post to it is: the first browser runs drove on a green
+read from a cross street's head or a pedestrian signal while ours was red. A red or amber head
+(with room to stop) takes the green back. After 50 s standing at the line without a sighting the
+person is let go, logged. Node tests with the throttle floored from 50 km/h: no head seen, bumper
+0.97 m before the line, free at green; seen green once at 25 m, through. The quick browser run of
+the red scene (3 runs, seed 2026): 2 red runs before the post matching, 0 after, all three
+standing (bumper 1.0–7.9 m before the line). `#nosignals` turns it off. M6.4 (#107): the
 lane-departure nudge (`src/safety/lane-keep.js`). From each wide image it takes the flat, bright
 points (the grid's paint test) and the points just above the road (the 15 cm kerb) within 3–15 m
 ahead, at 5 cm across the car, and fits the lane's edge on either side per metre (a straight line,
