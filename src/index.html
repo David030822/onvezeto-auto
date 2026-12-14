@@ -53,6 +53,15 @@
   #ai-panel figcaption, #ai-panel p { color: var(--muted); font-size: 12px; }
   #ai-panel .legend span { white-space: nowrap; margin-right: 8px; }
 
+  /* The guardian's log (M6.3): over the hint line, centred; the banner is the loud part. */
+  #guard { left: 50%; bottom: 60px; transform: translateX(-50%); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; min-width: 300px; max-width: calc(100vw - 32px); pointer-events: none; }
+  #guard[hidden], #guard .guard-now[hidden] { display: none; }
+  #guard .guard-now { font: 600 20px/1.1 var(--display); letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); text-align: center; }
+  #guard .guard-now.brake { color: #ff5252; }
+  #guard ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12px; font-variant-numeric: tabular-nums; }
+  #guard li { transition: opacity 1s; }
+  #guard li.old { opacity: 0.45; }
+  @media (prefers-reduced-motion: reduce) { #guard li { transition: none; } }
   #hint { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 7px 12px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 
   #loading { position: fixed; inset: 0; background: var(--panel-solid); display: flex; align-items: center; justify-content: center; padding: 16px; }
@@ -99,11 +108,17 @@
     <div><dt>Autó (mozgó + parkoló)</dt><dd id="st-cars">–</dd></div>
     <div><dt>Gyalogos</dt><dd id="st-people">–</dd></div>
     <div><dt>Ütközés / piros / veszély</dt><dd id="st-events">–</dd></div>
+    <div><dt>Beavatkozás (kézi / háló)</dt><dd id="st-guard">0 / 0</dd></div>
     <div><dt>Háztömb</dt><dd id="st-blocks">–</dd></div>
     <div><dt>Épület</dt><dd id="st-buildings">–</dd></div>
     <div><dt>Hálók</dt><dd id="st-weights">–</dd></div>
   </dl>
   <button type="button" id="retrain">Tanítás újra</button>
+</section>
+
+<section class="panel" id="guard" aria-label="Biztonsági beavatkozások" aria-live="polite" hidden>
+  <p class="guard-now" hidden></p>
+  <ol></ol>
 </section>
 
 <p class="panel" id="hint">Az autó magát vezeti · M: kézi vezetés · C: nézet · K: sávok · másik város: #w123</p>

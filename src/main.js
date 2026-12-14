@@ -50,6 +50,7 @@ import drivingWorkerCode from 'worker:./driving/worker.js';
 import { splitByStretch, packDriving, mergeDemos, DRIVING_TRAINING, DAGGER } from './train/driving.js';
 import { SPEED_SCALE } from './driving/net.js';
 import { SafetyLayer, ObstacleGrid } from './safety/safety.js';
+import { GuardLog, GUARD_LOG } from './ui/guard-log.js';
 import { WeightCache, indexedDbStore, encodeWeights, decodeWeights, whyUnusable, paramSizes, WEIGHTS_VERSION } from './train/cache.js';
 import { drivingNet } from './driving/net.js';
 import bundledWeights from './weights/bundled.js';
@@ -401,13 +402,17 @@ function guardManual(ctl) {
 function safetyOn() { return state.driver === 'net' ? SAFETY_ON : state.driver === 'manual' && GUARDIAN_ON; }
 // Safety interventions, counted and logged once per episode: an episode starts when the layer
 // first overrides the controls and ends after SAFETY_QUIET s without an override.
+const guardLog = new GuardLog($('guard'));
+state.guardLog = () => guardLog.snapshot();
 const safety = new SafetyLayer(CAR), safetyGrid = new ObstacleGrid(), safetyLight = { cls: 0, distance: Infinity };
 const SAFETY_QUIET = 1;
 let safetyTracks = [], safetyReady = false, safetyQuiet = Infinity;
 state.safetyLayer = safety; state.safetyGrid = safetyGrid;
 state.safety = { on: SAFETY_ON, guardian: GUARDIAN_ON, interventions: 0, manual: 0, steps: 0, brakeSteps: 0, causes: { obstacle: 0, car: 0, pedestrian: 0, red: 0 }, gridMs: 0 };
+let safetyActedAt = -Infinity;                             // sim time the layer last changed the controls (the HUD banner)
 function noteSafety(acted, out) {
   if (!acted) { safetyQuiet += STEP; return; }
+  safetyActedAt = simClock;
   const st = state.safety;
   st.steps++;
   if (out.brake) st.brakeSteps++;
@@ -463,6 +468,8 @@ function loop(now) {
   stepCar(dt);
   if (signals) state.lights.greens = signals.update(simClock);
   state.lights.t = simClock;
+  // The guardian's line over the view (M6.3) while the layer acts, and its log fading out.
+  guardLog.update(simClock, safetyOn() && simClock - safetyActedAt < GUARD_LOG.holdNow, safety.out, vehicle.speed);
   if (state.viewMode === 'chase') chase.update(vehicle, dt);
   else if (state.viewMode === 'cockpit') cockpit.update(vehicle);
   else freecam.update(dt);
@@ -1313,9 +1320,14 @@ function placeReferee() {
   events.listeners.push(showEvents);
   showEvents();
 }
-function showEvents() {
+function showEvents(e) {
   const c = events.counts;
   $('st-events').textContent = `${c.collision} / ${c.red} / ${c.nearMiss}`;
+  if (e && e.type === 'safety') {
+    guardLog.add(e);
+    const st = state.safety;
+    $('st-guard').textContent = `${st.manual} / ${st.interventions - st.manual}`;
+  }
 }
 
 // Pedestrians (M3.4): they look out for every moving car, the ego car included.

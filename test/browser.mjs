@@ -292,6 +292,13 @@ async function guardianChecks(page) {
   else if (crept > 0.3) fail(`guardian: the car crept ${crept.toFixed(2)} m with the throttle held`);
   else if (!(after.last && after.last.driver === 'manual')) fail(`guardian: no safety event for the manual driver (${JSON.stringify(after.last)})`);
   else console.log(`guardian: full throttle at a car broken down 30 m ahead, stopped about ${gap.toFixed(1)} m behind it (${after.last.cause}), ${after.manual - before.manual} intervention(s), no collision`);
+  // The log on the HUD (M6.3, #106): the intervention is listed for the manual driver, and the
+  // status panel counts it.
+  const hud = await page.evaluate(() => ({ log: window.__app.guardLog(), shown: !document.getElementById('guard').hidden,
+    counter: document.getElementById('st-guard').textContent }));
+  const row = hud.log.rows[0] || '';
+  if (!hud.shown || !/^\d\d:\d\d · kézi · (vészfék|lassítás) · (autó|akadály)/.test(row) || !(parseInt(hud.counter, 10) >= 1)) fail(`guardian log: ${JSON.stringify(hud)}`);
+  else console.log(`guardian log: "${row}", counter ${hud.counter}`);
 }
 
 // The sensor rig (M4.1, #70): both cameras deliver images at up to 10 Hz each while the main view
