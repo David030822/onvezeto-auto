@@ -263,6 +263,49 @@ async function trafficChecks(page) {
   console.log(`traffic: ${b.cars} cars, ${b.moving} moving, ${(b.distance / 1000).toFixed(2)} km driven by ${b.t.toFixed(1)} simulated s, ${b.redRuns} red-light runs, ${b.dc} draw calls; screenshot shot-traffic.png`);
 }
 
+// Gamepad (M6.6, #109): a stand-in for navigator.getGamepads() with a standard-mapping pad. Y
+// takes the wheel (and the screen says so), the right trigger drives, the left one stops the car,
+// the hint line names the pad's controls, and a key press gives control back to the keyboard.
+async function gamepadChecks(page) {
+  const pad = (f, arg) => page.evaluate(f, arg);
+  await pad(() => {
+    window.__pad = { connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ value: 0, pressed: false })) };
+    navigator.getGamepads = () => [window.__pad];
+  });
+  const button = async (i, v) => pad(([i, v]) => { window.__pad.buttons[i] = { value: v, pressed: v > 0.5 }; }, [i, v]);
+  // X cycles the view like C: from the free camera (the last checks) to the chase view.
+  const v0 = await page.evaluate(() => window.__app.viewMode);
+  await button(2, 1);
+  await page.waitForFunction((v) => window.__app.viewMode !== v, v0, { timeout: 30000 }).catch(() => {});
+  await button(2, 0);
+  const v1 = await page.evaluate(() => window.__app.viewMode);
+  if (v0 !== 'free' || v1 !== 'chase') fail(`gamepad: X turned the view from ${v0} to ${v1}, expected free to chase`);
+  await button(3, 1);                                                   // Y: the driver switch
+  const manual = await page.waitForFunction(() => window.__app.driver === 'manual', null, { timeout: 30000 }).then(() => true, () => false);
+  await button(3, 0);
+  const shown = await page.evaluate(() => ({ toast: window.__app.toast, visible: !document.getElementById('driver-toast').hidden, hint: document.getElementById('hint').textContent }));
+  // Brake to a stand first (the expert may have been moving), then drive with the right trigger.
+  await button(6, 1);
+  await page.waitForFunction(() => Math.abs(window.__app.car.speed) < 0.1, null, { timeout: 60000 }).catch(() => {});
+  await button(6, 0);
+  const c0 = await page.evaluate(() => ({ ...window.__app.car }));
+  await button(7, 1);
+  const moved = await page.waitForFunction(([x, z]) => Math.hypot(window.__app.car.x - x, window.__app.car.z - z) > 3, [c0.x, c0.z], { timeout: 90000 }).then(() => true, () => false);
+  const during = await page.evaluate(() => window.__app.gamepad());
+  await button(7, 0);
+  await button(6, 1);
+  const stopped = await page.waitForFunction(() => Math.abs(window.__app.car.speed) < 0.1, null, { timeout: 60000 }).then(() => true, () => false);
+  await button(6, 0);
+  await page.keyboard.press('ArrowDown');                               // a key gives the keyboard back
+  const after = await page.evaluate(() => window.__app.gamepad());
+  await pad(() => { navigator.getGamepads = () => []; });
+  // Back to the expert for the guardian check, which takes the wheel itself.
+  for (let k = 0; k < 3 && (await page.evaluate(() => window.__app.driver)) !== 'expert'; k++) await page.keyboard.press('m');
+  if (!manual || !shown.visible || !/^Kézi vezetés/.test(shown.toast) || !/^Kontroller:/.test(shown.hint)) fail(`gamepad: switch ${manual}, screen ${JSON.stringify(shown)}`);
+  else if (!moved || !during.active || !(during.throttle > 0.9) || !stopped || after.active) fail(`gamepad: moved ${moved}, stopped ${stopped}, during ${JSON.stringify(during)}, after a key ${JSON.stringify(after)}`);
+  else console.log(`gamepad: Y took the wheel ("${shown.toast}"), the right trigger drove the car, the left one stopped it, a key gave control back`);
+}
+
 // The guardian (M6.1, #104): driving by hand with the throttle held, at a car broken down in the
 // lane 30 m ahead, the car stops short of it, stays there while the key is held, and nothing is
 // hit. Run after the other checks: it takes the wheel from the expert.
@@ -382,6 +425,7 @@ try {
     await sensorChecks(page);
     await trafficChecks(page);
     await freeCameraChecks(page);
+    await gamepadChecks(page);
     await guardianChecks(page);
     await page.close();
 

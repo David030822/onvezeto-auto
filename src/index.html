@@ -62,6 +62,8 @@
   #guard li { transition: opacity 1s; }
   #guard li.old { opacity: 0.45; }
   @media (prefers-reduced-motion: reduce) { #guard li { transition: none; } }
+  #driver-toast { position: fixed; left: 50%; top: 40%; transform: translate(-50%, -50%); padding: 12px 20px; font: 600 24px/1.1 var(--display); letter-spacing: 0.04em; text-transform: uppercase; pointer-events: none; }
+  #driver-toast[hidden] { display: none; }
   #hint { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 7px 12px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 
   #loading { position: fixed; inset: 0; background: var(--panel-solid); display: flex; align-items: center; justify-content: center; padding: 16px; }
@@ -120,6 +122,8 @@
   <p class="guard-now" hidden></p>
   <ol></ol>
 </section>
+
+<p class="panel" id="driver-toast" role="status" hidden></p>
 
 <p class="panel" id="hint">Az autó magát vezeti · M: kézi vezetés · C: nézet · K: sávok · másik város: #w123</p>
 

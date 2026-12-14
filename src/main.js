@@ -17,6 +17,7 @@ import { Minimap } from './ui/minimap.js';
 import { Vehicle, STEP, VEHICLE, SpeedController } from './sim/vehicle.js';
 import { ChaseCamera, CockpitCamera } from './ui/carcam.js';
 import { DriveKeys } from './ui/drive-keys.js';
+import { GamepadInput } from './ui/gamepad.js';
 import { RoutePlanner, nextTurn, limitAt, routePoint } from './sim/route.js';
 import { ExpertDriver } from './sim/expert.js';
 import { buildRouteOverlay } from './ui/route-overlay.js';
@@ -124,6 +125,18 @@ const minimap = new Minimap($('minimap'));
 const chase = new ChaseCamera(camera);
 const cockpit = new CockpitCamera(camera);
 const driveKeys = new DriveKeys();
+// A gamepad (M6.6) drives next to the keys: whichever was touched last. Its buttons do what the
+// gear keys, M, C and I do.
+const gamepad = new GamepadInput();
+gamepad.onButton = (name) => {
+  if (state.phase !== 'run') return;
+  if (name === 'gearUp' || name === 'gearDown') {
+    if (state.driver === 'manual') driveKeys.shift(name === 'gearUp' ? 1 : -1, vehicle.speed, gamepad.brake > 0.5);
+  } else if (name === 'driver') freecam.onKey('m');
+  else if (name === 'view') freecam.onKey('c');
+  else if (name === 'ai') freecam.onKey('i');
+};
+window.addEventListener('keydown', () => { gamepad.active = false; });
 
 let world = null;
 function loadWorld(newSeed, create = (sd) => createCityWorld(sd, { showLanes: LANES })) {
@@ -180,6 +193,9 @@ const HINTS = {
   manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · M: önvezetés · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
   free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · I: MI nézet · K: sávok',
 };
+state.gamepad = () => ({ connected: gamepad.connected, active: gamepad.active, steer: gamepad.steer, throttle: gamepad.throttle, brake: gamepad.brake });
+let padShown = false;
+const PAD_HINT = 'Kontroller: bal kar: kormány · jobb ravasz: gáz · bal ravasz: fék · RB / LB: fokozat · Y: vezető · X: nézet · B: MI nézet';
 function setView(mode) {
   state.viewMode = mode;
   driveKeys.active = state.driver === 'manual' && mode !== 'free';
@@ -196,7 +212,8 @@ function setView(mode) {
   // The sensor cameras of M4 sit at the same place and must not see the car either.
   car.group.visible = mode !== 'cockpit';
   $('st-view').textContent = VIEW_NAMES[mode];
-  $('hint').textContent = mode === 'free' ? HINTS.free : mode === 'chase' ? `${ORBIT_HINT} · ${HINTS[state.driver]}` : HINTS[state.driver];
+  $('hint').textContent = mode === 'free' ? HINTS.free : padShown && state.driver === 'manual' ? PAD_HINT
+    : mode === 'chase' ? `${ORBIT_HINT} · ${HINTS[state.driver]}` : HINTS[state.driver];
 }
 // Orbiting the chase view (M5.1, #90). Only the main view moves: the car's sensor cameras keep
 // their mounts on the body (sensors/rig.js), whatever the viewer does.
@@ -263,7 +280,9 @@ function stepCar(dt) {
         }
       } else if (state.driver === 'net') ctl = netControls();
       else if (badScript) ctl = guardManual(badScript());
-      else ctl = state.viewMode === 'free' ? IDLE : guardManual(driveKeys.update(vehicle.speed, VEHICLE));
+      else if (state.viewMode === 'free') ctl = IDLE;
+      else if (gamepad.active) ctl = guardManual(gamepad.update(vehicle.speed, driveKeys.gear, VEHICLE));
+      else ctl = guardManual(driveKeys.update(vehicle.speed, VEHICLE));
       vehicle.step(ctl);
       if (traffic) traffic.step(simClock);
     }
@@ -302,6 +321,18 @@ function setDriver(mode) {
   if (traffic) traffic.setEgoDriven(mode === 'expert');
   $('st-driver').textContent = DRIVER_NAMES[mode];
   setView(state.viewMode);                                 // refreshes the hint line
+  // Who drives now, in the middle of the screen for a moment (M6.6): a switch must never go unnoticed.
+  if (state.phase === 'run') showDriverToast(mode);
+}
+const TOASTS = { manual: 'Kézi vezetés: a tiéd a kormány', expert: 'Önvezetés: szakértő', net: 'Önvezetés: neurális háló' };
+let toastTimer = 0;
+function showDriverToast(mode) {
+  const el = $('driver-toast');
+  el.textContent = TOASTS[mode] + (mode === 'manual' && GUARDIAN_ON ? ' · a védőrendszer figyel' : '');
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 2500);
+  state.toast = el.textContent;
 }
 const IDLE = { steer: 0, throttle: 0, brake: 0.3 };
 // Tests put the car somewhere, standing (the guardian test drives it at a parked car, M6.1). The
@@ -475,6 +506,8 @@ function loop(now) {
   // once wound the simulation back that far (the CI run of PR 101 stood still for 128 frames).
   const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
   last = now;
+  gamepad.poll();
+  if (gamepad.connected !== padShown) { padShown = gamepad.connected; setView(state.viewMode); }   // the hint line names the pad's buttons
   stepCar(dt);
   if (signals) state.lights.greens = signals.update(simClock);
   state.lights.t = simClock;
