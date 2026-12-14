@@ -408,7 +408,11 @@ Node tests with the throttle floored: a stopped car from 50 km/h, stopped 2.1 m 
 obstacle seen only in depth from 30 km/h; a red head from 50 km/h, bumper 1.0 m before it, and
 free again at green; a car in a parking bay beside the path, no intervention. In the browser, full
 throttle at a car broken down 30 m ahead in the lane stops short of it with no collision (#expert
-page, depth image only while the bundled weights are a version behind).
+page, depth image only while the bundled weights are a version behind). M6.3 (#106): the
+guardian's log on the HUD, over the hint line: a banner while the layer acts on the controls
+("Lassítok: autó előttünk", "Vészfékezés", "Piros lámpa: várok" when it holds the car), the last
+four interventions with time, driver, action, cause, distance and speed, fading after 8 s and
+hidden after 20 s, and a counter in the status panel (manual / network).
 
 **M7 — Polish.** WebXR cockpit mode, day and night, more classes (cyclists, signs),
 documentation, a hosted demo.
