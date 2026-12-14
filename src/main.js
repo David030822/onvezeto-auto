@@ -370,8 +370,16 @@ function netControls() {
 // the newest wide image and tracks, along the wheels' arc. Forward only; in R or rolling back it
 // stays out (its band is swept ahead of the car; the rear camera comes with M6.7).
 const guardedCtl = { steer: 0, throttle: 0, brake: 0, reverse: false };
+const GUARD_BLIND_SPEED = 2;                               // m/s the throttle works up to before the first image
 function guardManual(ctl) {
-  if (!GUARDIAN_ON || !safetyReady || ctl.reverse || vehicle.speed < -0.05) return ctl;
+  if (!GUARDIAN_ON || ctl.reverse || vehicle.speed < -0.05) return ctl;
+  if (!safetyReady) {
+    // No image of the road ahead yet (just after the switch to manual, or after the car was put
+    // somewhere): walking pace until there is one, rather than driving blind.
+    if (vehicle.speed < GUARD_BLIND_SPEED || ctl.throttle === 0) return ctl;
+    guardedCtl.steer = ctl.steer; guardedCtl.throttle = 0; guardedCtl.brake = ctl.brake; guardedCtl.reverse = ctl.reverse;
+    return guardedCtl;
+  }
   guardedCtl.steer = ctl.steer; guardedCtl.throttle = ctl.throttle; guardedCtl.brake = ctl.brake; guardedCtl.reverse = ctl.reverse;
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
     tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight) });
@@ -405,6 +413,11 @@ function noteSafety(acted, out) {
 /** A new wide image: the safety layer's obstacles and tracks from it, around the car as it is now. */
 function paintSafety(tracks) {
   if (!safetyOn()) return;
+  // An image taken more than 5 m from where the car is now (the car was put somewhere else while
+  // it was in flight, __app.placeCar) shows another place: wait for the next one. Driving, the car
+  // moves about 2.5 m during a read-back at 70 km/h.
+  const f = rig.frames.wide;
+  if (Math.hypot(f.x - vehicle.x, f.z - vehicle.z) > 5) return;
   safetyGrid.paintFrame(rig.cams.wide, vehicle);
   state.safety.gridMs = +safetyGrid.ms.toFixed(2);
   safetyTracks = tracks;
