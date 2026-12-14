@@ -97,12 +97,44 @@ export function makeWheelGeometry(rand) {
   return geo;
 }
 
+// Lamps that light up (M6, David's "polish the car"): brake lights at the ends of the tail bar,
+// reversing lights inside them, amber indicators at the four corners under the light bars. Unlit
+// materials, as the traffic lights' lamps (CLAUDE.md: their colour must not depend on the sun);
+// each is its own small mesh, drawn only while it is on.
+const LAMP_COLORS = { brake: 0xff2a1f, reverse: 0xf4f6ff, indicator: 0xffa21a };
+const BLINK_HZ = 1.5;                  // indicator flashes per second
+
+/** Merged boxes for one kind of lamp, as [x0, y0, z0, x1, y1, z1] in the car's frame. */
+function lampGeometry(boxes) {
+  return mergeGeometries(boxes.map((b) => box(...b)));
+}
+
+export function makeLamps() {
+  const front = CAR.length - CAR.rearOverhang, rear = -CAR.rearOverhang, hw = CAR.width / 2;
+  const tail = (z0, z1) => [rear - 0.025, 0.915, z0, rear + 0.005, 0.995, z1];
+  const mats = {};
+  for (const k in LAMP_COLORS) mats[k] = new THREE.MeshBasicMaterial({ color: LAMP_COLORS[k] });
+  const mesh = (boxes, mat, name) => { const m = new THREE.Mesh(lampGeometry(boxes), mat); m.name = name; m.visible = false; return m; };
+  const corner = (side) => {
+    const z0 = side < 0 ? -hw + 0.08 : hw - 0.33, z1 = z0 + 0.25;
+    return [[front - 0.01, 0.83, z0, front + 0.02, 0.89, z1], [rear - 0.025, 0.85, z0, rear + 0.005, 0.905, z1]];
+  };
+  return {
+    brake: mesh([tail(-hw + 0.1, -hw + 0.45), tail(hw - 0.45, hw - 0.1)], mats.brake, 'brake-lamps'),
+    reverse: mesh([tail(-0.4, -0.2), tail(0.2, 0.4)], mats.reverse, 'reverse-lamps'),
+    left: mesh(corner(-1), mats.indicator, 'indicator-left'),
+    right: mesh(corner(1), mats.indicator, 'indicator-right'),
+  };
+}
+
 export class CarMesh {
   constructor(material, rand) {
     this.group = new THREE.Group();
     this.group.name = 'car';
     this.body = new THREE.Mesh(makeBodyGeometry(rand), material);
     this.group.add(this.body);
+    this.lamps = makeLamps();
+    for (const k in this.lamps) this.group.add(this.lamps[k]);
     const wheelGeo = makeWheelGeometry(rand);
     this.pivots = [];
     this.wheels = [];
@@ -132,6 +164,18 @@ export class CarMesh {
    * Steering angle at the front wheels (radians, positive turns towards +heading, i.e. to the
    * right) and the wheels' spin angle (radians rolled, positive forward).
    */
+  /**
+   * Lamps: brake lights, reversing lights, and the indicator (−1 left, 1 right, 0 off), flashing
+   * at BLINK_HZ by the time t (s).
+   */
+  setLamps(brake, reverse, indicator, t) {
+    const L = this.lamps, on = (t * BLINK_HZ) % 1 < 0.5;
+    L.brake.visible = brake;
+    L.reverse.visible = reverse;
+    L.left.visible = indicator < 0 && on;
+    L.right.visible = indicator > 0 && on;
+  }
+
   setWheels(steer, spin) {
     // A pivot rotation of +a about y turns the wheel to the car's left, so right is negative.
     this.pivots[0].rotation.y = -steer;

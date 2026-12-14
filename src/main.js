@@ -306,6 +306,7 @@ function stepCar(dt) {
   if (trafficMesh) trafficMesh.update(traffic ? traffic.agents : [], world.parked);
   car.setPose(vehicle.x, vehicle.z, vehicle.heading);
   car.setWheels(vehicle.steer, spin);
+  carLamps();
   const s = state.car;
   s.x = vehicle.x; s.z = vehicle.z; s.heading = vehicle.heading; s.speed = vehicle.speed; s.steer = vehicle.steer;
   if (state.driver !== 'manual') {
@@ -1710,6 +1711,19 @@ function placePeople() {
 // (M2.3); the expert driver takes the wheel in M2.5.
 let car = null, planner = null, expert = null, route = null, routeMesh = null;
 const TURN_NAMES = { left: 'balra', right: 'jobbra', straight: 'egyenesen' };
+// The car's lamps (car-mesh.js): brake lights while it slows by more than 1.2 m/s² or stands,
+// reversing lights while it rolls back or is in R, and the indicator: the person's (Q / E) by
+// hand, the sat-nav's next turn within 35 m when the expert or the network drives.
+let lampV = 0, lampT = 0, lampBrake = false;
+function carLamps() {
+  const v = Math.abs(vehicle.speed), dt = simClock - lampT;
+  if (dt > 0.05) { lampBrake = v < 0.3 || (lampV - v) / dt > 1.2; lampV = v; lampT = simClock; }
+  const manual = state.driver === 'manual';
+  const reverse = vehicle.speed < -0.05 || (manual && driveKeys.gear === 'R');
+  const indicator = manual ? laneKeep.indicator
+    : turnNow.turn && turnNow.turn !== 'straight' && turnNow.distance < 35 ? (turnNow.turn === 'left' ? -1 : 1) : 0;
+  car.setLamps(lampBrake, reverse, indicator, simClock);
+}
 const turnNow = { turn: null, distance: Infinity, at: -1 };
 const vehicle = new Vehicle();
 
