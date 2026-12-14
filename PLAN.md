@@ -412,7 +412,19 @@ page, depth image only while the bundled weights are a version behind). M6.3 (#1
 guardian's log on the HUD, over the hint line: a banner while the layer acts on the controls
 ("Lassítok: autó előttünk", "Vészfékezés", "Piros lámpa: várok" when it holds the car), the last
 four interventions with time, driver, action, cause, distance and speed, fading after 8 s and
-hidden after 20 s, and a counter in the status panel (manual / network).
+hidden after 20 s, and a counter in the status panel (manual / network). M6.4 (#107): the
+lane-departure nudge (`src/safety/lane-keep.js`). From each wide image it takes the flat, bright
+points (the grid's paint test) and the points just above the road (the 15 cm kerb) within 3–15 m
+ahead, at 5 cm across the car, and fits the lane's edge on either side per metre (a straight line,
+or a bend once it is seen over 7 m). Stop lines and zebras are skipped. When the front wheel on
+the person's own arc would come within 15 cm of an edge in under 1.5 s, above 29 km/h, it adds a
+steering correction that turns the car back into the lane: at most 10% of the lock and 1.5 m/s²
+sideways. It stays out while an indicator is on (Q / E, the pad's ◀ / ▶, 10 s) and while the
+person steers towards the edge (6% of the lock or more), and a key's steer is larger than the cap
+at any speed. Browser check (`__app.driftTest`, seed 2026): a 1.7° drift at 40 km/h with the
+hands off goes 0.8 m over the centre line without it; with it the wheel stays 0.53 m inside (one
+nudge, at most 2% of the lock), and 0.35 m off the kerb on the other side. The line fit costs
+0.2–0.4 ms per image in the cloud container.
 
 **M7 — Polish.** WebXR cockpit mode, day and night, more classes (cyclists, signs),
 documentation, a hosted demo.

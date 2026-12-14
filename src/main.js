@@ -51,6 +51,7 @@ import drivingWorkerCode from 'worker:./driving/worker.js';
 import { splitByStretch, packDriving, mergeDemos, DRIVING_TRAINING, DAGGER } from './train/driving.js';
 import { SPEED_SCALE } from './driving/net.js';
 import { SafetyLayer, ObstacleGrid } from './safety/safety.js';
+import { LaneKeep } from './safety/lane-keep.js';
 import { GuardLog, GUARD_LOG } from './ui/guard-log.js';
 import { Shadow, shadowText } from './driving/shadow.js';
 import { BAD, pickStopped, pickWalker, pickRed, runSeed, summarize } from './sim/bad-driver.js';
@@ -78,6 +79,7 @@ const SENSORS = !/nosensors/.test(hash);                // the car's cameras (M4
 const SAFETY_ON = !/nosafety/.test(hash);               // the safety layer under the driving network (M5.5); #nosafety for the comparison
 const GUARDIAN_ON = !/noguardian/.test(hash);           // the same layer under a person's controls (M6.1); #noguardian for the comparison
 const GUARD_LIMITER = !/nolimiter/.test(hash);          // the guardian's speed limiter (M6.2); #nolimiter turns it off
+const LANE_KEEP_ON = !/nolanekeep/.test(hash);          // the lane-departure nudge under a person (M6.4); #nolanekeep turns it off
 const SCORE = /perception/.test(hash);                  // the M4 exit run: train, then score perception while driving (#77)
 const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-dump.mjs, tools/perception-lab.mjs)
 const TRAIN = /train/.test(hash) || (SCORE && !DUMP);                       // collect, train the perception network, then drive (M4.4)
@@ -136,6 +138,7 @@ gamepad.onButton = (name) => {
   } else if (name === 'driver') freecam.onKey('m');
   else if (name === 'view') freecam.onKey('c');
   else if (name === 'ai') freecam.onKey('i');
+  else if ((name === 'left' || name === 'right') && state.driver === 'manual') setIndicator(name === 'left' ? -1 : 1);
 };
 window.addEventListener('keydown', () => { gamepad.active = false; });
 
@@ -191,12 +194,12 @@ const ORBIT_HINT = 'egérhúzás: körbejárás · F/L/R: elölről / balra / jo
 const HINTS = {
   expert: 'Az autó magát vezeti · M: kézi vezetés · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
   net: 'A neurális háló vezet · M: szakértő · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
-  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · M: önvezetés · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
+  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · Q / E: index balra / jobbra · M: önvezetés · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
   free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · I: MI nézet · K: sávok',
 };
 state.gamepad = () => ({ connected: gamepad.connected, active: gamepad.active, steer: gamepad.steer, throttle: gamepad.throttle, brake: gamepad.brake });
 let padShown = false;
-const PAD_HINT = 'Kontroller: bal kar: kormány · jobb ravasz: gáz · bal ravasz: fék · RB / LB: fokozat · Y: vezető · X: nézet · B: MI nézet';
+const PAD_HINT = 'Kontroller: bal kar: kormány · jobb ravasz: gáz · bal ravasz: fék · RB / LB: fokozat · ◀ / ▶: index · Y: vezető · X: nézet · B: MI nézet';
 function setView(mode) {
   state.viewMode = mode;
   driveKeys.active = state.driver === 'manual' && mode !== 'free';
@@ -249,6 +252,7 @@ freecam.onKey = (k) => {
     if (state.viewMode !== 'chase') setView('chase');
     chase.setPreset(PRESET_KEYS[k]);
   }
+  if ((k === 'q' || k === 'e') && state.phase === 'run' && state.driver === 'manual' && state.viewMode !== 'free') setIndicator(k === 'q' ? -1 : 1);
   if (k === 'c' && state.phase === 'run') setView(VIEWS[(VIEWS.indexOf(state.viewMode) + 1) % VIEWS.length]);
   if (k === 'i' && state.phase === 'run') setAiPanel(!state.aiPanel.open);
   // M: expert → by hand → the network (once trained, M5.3) → expert.
@@ -357,6 +361,7 @@ state.placeCar = (x, z, heading) => {
   vehicle.x = x; vehicle.z = z; vehicle.heading = heading; vehicle.speed = 0; vehicle.steer = 0;
   safetyReady = false;
   safety.forget();
+  laneKeep.forget();
   if (state.viewMode === 'free') setView('chase');
   else if (state.viewMode === 'chase') chase.snap(vehicle);
 };
@@ -435,14 +440,15 @@ let guardLimit = Infinity, guardLimitAt = -Infinity;
 const GUARD_BLIND_SPEED = 2;                               // m/s the throttle works up to before the first image
 function guardManual(ctl) {
   if (!GUARDIAN_ON || ctl.reverse || vehicle.speed < -0.05) return ctl;
+  const steer = laneSteer(ctl.steer);
   if (!safetyReady) {
     // No image of the road ahead yet (just after the switch to manual, or after the car was put
     // somewhere): walking pace until there is one, rather than driving blind.
     if (vehicle.speed < GUARD_BLIND_SPEED || ctl.throttle === 0) return ctl;
-    guardedCtl.steer = ctl.steer; guardedCtl.throttle = 0; guardedCtl.brake = ctl.brake; guardedCtl.reverse = ctl.reverse;
+    guardedCtl.steer = steer; guardedCtl.throttle = 0; guardedCtl.brake = ctl.brake; guardedCtl.reverse = ctl.reverse;
     return guardedCtl;
   }
-  guardedCtl.steer = ctl.steer; guardedCtl.throttle = ctl.throttle; guardedCtl.brake = ctl.brake; guardedCtl.reverse = ctl.reverse;
+  guardedCtl.steer = steer; guardedCtl.throttle = ctl.throttle; guardedCtl.brake = ctl.brake; guardedCtl.reverse = ctl.reverse;
   // The posted limit where the car is, as the sat-nav shows it, looked up every 0.1 s.
   if (simClock - guardLimitAt >= 0.1) {
     const here = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
@@ -455,6 +461,82 @@ function guardManual(ctl) {
   noteSafety(safety.guard(guardedCtl, vehicle.speed, VEHICLE.brakeDecel), out);
   return guardedCtl;
 }
+// The lane-departure nudge (M6.4, #107): lines from the newest wide image (paintSafety), a small
+// steering correction when a front wheel is about to cross one without the indicator. Episodes
+// are logged as the safety layer's are, with cause 'lane'.
+const laneKeep = new LaneKeep(CAR, VEHICLE);
+const LANE_OUT = Object.freeze({ cause: 'lane', brake: false });
+const INDICATOR_TIME = 10;                                 // s an indicator stays on unless cancelled
+let laneQuiet = Infinity, laneActedAt = -Infinity, indicatorAt = -Infinity, laneKeepOn = LANE_KEEP_ON;
+state.laneKeep = laneKeep;
+state.lane = { on: LANE_KEEP_ON, nudges: 0, steps: 0, observeMs: 0 };
+function laneSteer(steer) {
+  if (!laneKeepOn) return steer;
+  if (laneKeep.indicator && simClock - indicatorAt > INDICATOR_TIME) laneKeep.indicator = 0;
+  const out = laneKeep.update(vehicle, vehicle.speed, steer, simClock, STEP);
+  if (!laneKeep.out.active) { laneQuiet += STEP; return out; }
+  laneActedAt = simClock;
+  state.lane.steps++;
+  if (laneQuiet >= SAFETY_QUIET) {
+    state.lane.nudges++;
+    state.safety.interventions++;
+    if (state.driver === 'manual') state.safety.manual++;
+    state.safety.causes.lane++;
+    events.add('safety', simClock, ['ego'], vehicle.x, vehicle.z, { driver: state.driver, cause: 'lane', side: laneKeep.out.side,
+      distance: Math.round(Math.max(0, laneKeep.out.gap) * 100) / 100, speed: Math.round(vehicle.speed * 100) / 100, brake: false });
+  }
+  laneQuiet = 0;
+  return out;
+}
+/** Q / E (or the pad's ◀ / ▶): the indicator, a lane change or turn wanted that way; again to cancel. */
+function setIndicator(side) {
+  laneKeep.indicator = laneKeep.indicator === side ? 0 : side;
+  indicatorAt = simClock;
+}
+state.setIndicator = setIndicator;
+// A slow drift towards the line on the left (or right, side 1), the person's hands off the wheel
+// and the speed held (M6.4's browser check): the car is put on a straight, empty stretch of lane
+// heading `drift` rad off it, and driven in 0.1 s steps with a synchronous wide image each, as a
+// scored drive is. Ground truth picks the stretch and scores how far a front wheel went over the
+// line's centre; the nudge sees only the images. `keep: false` drives the same without the nudge.
+state.driftTest = async ({ side = -1, speed = 11, drift = 0.03, seconds = 4.5, keep = true } = {}) => {
+  if (!rig || state.phase !== 'run') return { error: 'needs the cameras and a running page' };
+  const need = speed * seconds + 30;
+  const lane = world.lanes.lanes.find((l) => l.kind === 'road' && l.points.length === 2 && l.length >= need + 10
+    && !(traffic && traffic.agents.some((a) => !a.ego && a.lane === l.id && a.laneS > 5 && a.laneS < need + 20)));
+  if (!lane) return { error: 'no straight, empty stretch of lane' };
+  setDriver('manual');
+  if (state.viewMode !== 'chase') setView('chase');
+  // The frame loop's own captures pause (it captures only in 'run'), and the one in flight lands.
+  state.phase = 'lane';
+  await rig.settle('wide');
+  const p = pointAt(lane, 10, { x: 0, z: 0, heading: 0 }), hl = p.heading;
+  state.placeCar(p.x, p.z, hl + side * drift);
+  vehicle.speed = speed;
+  laneKeepOn = keep;
+  const pid = new SpeedController(), hands = { steer: 0, throttle: 0, brake: 0, reverse: false };
+  badScript = () => { pid.update(speed, vehicle.speed, STEP, hands); return hands; };
+  const pose = { t: 0, x: 0, z: 0, heading: 0 }, nudges = state.lane.nudges, start = simClock;
+  let over = -Infinity, nudge = 0;
+  while (simClock - start < seconds) {
+    if (signals) signals.update(simClock);
+    pose.t = simClock; pose.x = vehicle.x; pose.z = vehicle.z; pose.heading = vehicle.heading;
+    rig.captureAt('wide', vehicle.x, vehicle.z, vehicle.heading);
+    paintSafety(NO_TRACKS, pose);
+    stepCar(DRIVE.interval);
+    nudge = Math.max(nudge, Math.abs(laneKeep.nudge));
+    // The front wheel on the drift's side, across the lane from its centre line.
+    const c = Math.cos(vehicle.heading), sn = Math.sin(vehicle.heading), w = side * CAR.width / 2;
+    const fx = vehicle.x + CAR.wheelbase * c - w * sn, fz = vehicle.z + CAR.wheelbase * sn + w * c;
+    const lat = -(fx - p.x) * Math.sin(hl) + (fz - p.z) * Math.cos(hl);
+    over = Math.max(over, side * lat - 3.5 / 2);
+  }
+  badScript = null;
+  laneKeepOn = LANE_KEEP_ON;
+  state.phase = 'run';
+  const r2 = (v) => Math.round(v * 100) / 100;
+  return { lane: lane.id, keep, over: r2(over), nudges: state.lane.nudges - nudges, maxNudge: r2(nudge), observeMs: state.lane.observeMs };
+};
 /** Whether the safety layer watches the driver at the wheel now: the network, or a person (the guardian). */
 function safetyOn() { return state.driver === 'net' ? SAFETY_ON : state.driver === 'manual' && GUARDIAN_ON; }
 // Safety interventions, counted and logged once per episode: an episode starts when the layer
@@ -468,7 +550,7 @@ const safety = new SafetyLayer(CAR), safetyGrid = new ObstacleGrid(), safetyLigh
 const SAFETY_QUIET = 1;
 let safetyTracks = [], safetyReady = false, safetyQuiet = Infinity;
 state.safetyLayer = safety; state.safetyGrid = safetyGrid;
-state.safety = { on: SAFETY_ON, guardian: GUARDIAN_ON, limiter: GUARD_LIMITER, limited: 0, interventions: 0, manual: 0, steps: 0, brakeSteps: 0, causes: { obstacle: 0, car: 0, pedestrian: 0, red: 0 }, gridMs: 0 };
+state.safety = { on: SAFETY_ON, guardian: GUARDIAN_ON, limiter: GUARD_LIMITER, limited: 0, interventions: 0, manual: 0, steps: 0, brakeSteps: 0, causes: { obstacle: 0, car: 0, pedestrian: 0, red: 0, lane: 0 }, gridMs: 0 };
 let safetyActedAt = -Infinity;                             // sim time the layer last changed the controls (the HUD banner)
 function noteSafety(acted, out) {
   if (!acted) { safetyQuiet += STEP; return; }
@@ -497,6 +579,10 @@ function paintSafety(tracks, from = rig.frames.wide) {
   if (Math.hypot(from.x - vehicle.x, from.z - vehicle.z) > 5) return;
   safetyGrid.paintFrame(rig.cams.wide, vehicle);
   state.safety.gridMs = +safetyGrid.ms.toFixed(2);
+  if (laneKeepOn && state.driver === 'manual') {
+    laneKeep.observe(rig.cams.wide, vehicle, simClock);
+    state.lane.observeMs = +laneKeep.ms.toFixed(2);
+  }
   safetyTracks = tracks;
   safetyReady = true;
 }
@@ -545,7 +631,8 @@ function loop(now) {
     if (state.aiPanel.open) $('ai-shadow').textContent = shadowText(shadow.last);
   }
   // The guardian's line over the view (M6.3) while the layer acts, and its log fading out.
-  guardLog.update(simClock, safetyOn() && simClock - safetyActedAt < GUARD_LOG.holdNow, safety.out, vehicle.speed);
+  const laneNow = state.driver === 'manual' && simClock - laneActedAt < GUARD_LOG.holdNow && !(simClock - safetyActedAt < GUARD_LOG.holdNow);
+  guardLog.update(simClock, laneNow || (safetyOn() && simClock - safetyActedAt < GUARD_LOG.holdNow), laneNow ? LANE_OUT : safety.out, vehicle.speed);
   if (state.viewMode === 'chase') chase.update(vehicle, dt);
   else if (state.viewMode === 'cockpit') cockpit.update(vehicle);
   else freecam.update(dt);
@@ -592,7 +679,8 @@ function loop(now) {
     minimap.draw(camera.position.x, camera.position.z, Math.atan2(-lookDir.x, -lookDir.z), halfFov, simClock);
     $('st-speed').textContent = String(Math.round(vehicle.speed * 3.6));
     state.car.gear = state.driver === 'manual' ? driveKeys.gear : 'D';
-    $('st-gear').textContent = state.car.gear;
+    state.car.indicator = state.driver === 'manual' ? laneKeep.indicator : 0;
+    $('st-gear').textContent = state.car.indicator < 0 ? `◀ ${state.car.gear}` : state.car.indicator > 0 ? `${state.car.gear} ▶` : state.car.gear;
     // The posted limit where the car is (#65): map knowledge, as a sat-nav shows it.
     const here = nearestLane(world.lanes, vehicle.x, vehicle.z);
     state.car.limit = here.lane >= 0 ? Math.round(world.lanes.lanes[here.lane].speed * 3.6) : null;
@@ -1094,6 +1182,9 @@ async function runBadDriver() {
   if (!rig || !traffic || !people || !lights) { state.bad = { error: 'needs the cameras, traffic, pedestrians and lights' }; state.phase = 'error'; return; }
   setView('chase');
   setDriver('manual');
+  // A read-back the frame loop started is still in flight and would block the runs' synchronous
+  // captures (captureAt skips a camera with one pending).
+  await rig.settle('wide'); await rig.settle('narrow');
   const scenes = BAD_SCENES.length ? BAD_SCENES : BAD.scenes, runs = [], t0 = performance.now();
   const total = scenes.length * BAD_COUNT;
   for (const scene of scenes) {
