@@ -158,10 +158,15 @@ async function carViewChecks(page) {
   const gD = await gearShown('D');
   await page.keyboard.up('ArrowDown');
   if (gN !== 'N' || !stopped || gD !== 'D') fail(`gears: Cmd showed ${gN}; braked to a stop ${stopped}; Shift with the brake showed ${gD}; expected N, true, D`);
+  // With networks loaded (bundled weights, M5.6) M goes on to the network, and once more back to
+  // the expert, which drives for the traffic and event checks that follow.
   await page.keyboard.press('m');
+  const next = await page.evaluate(() => window.__app.driver);
+  const nets = await page.evaluate(() => !!(window.__app.weights && window.__app.weights.source !== 'none'));
+  if (next === 'net') await page.keyboard.press('m');
   const back = await page.evaluate(() => window.__app.driver);
-  if (manual !== 'manual' || back !== 'expert') fail(`expert: M toggled to ${manual} then ${back}`);
-  console.log(`expert: lateral error max ${ex.maxLateral.toFixed(3)} m over the 10 s run, M toggles manual and back`);
+  if (manual !== 'manual' || next !== (nets ? 'net' : 'expert') || back !== 'expert') fail(`expert: M toggled to ${manual}, ${next}, then ${back} (networks loaded: ${nets})`);
+  console.log(`expert: lateral error max ${ex.maxLateral.toFixed(3)} m over the 10 s run, M cycles manual, network, expert`);
   const range = (run) => [Math.min(...run.map((s) => s.d)), Math.max(...run.map((s) => s.d))];
   const [c0, c1] = range(chaseRun), [k0, k1] = range(cockpitRun);
   if (!(c0 >= 4 && c1 <= 14)) fail(`chase camera: distance to the car ${c0.toFixed(2)}–${c1.toFixed(2)} m, expected 4–14 m`);
@@ -320,7 +325,9 @@ async function sensorChecks(page) {
 
 try {
   if (mode === 'run') {
-    const { page } = await open(base, 'http');
+    // #expert: the page loads the bundled networks (M5.6) but starts with the expert at the wheel,
+    // which the view, gear and sensor checks below were written for. The plain page is checked next.
+    const { page } = await open(`${base}#expert`, 'http');
     // The frame counter updates once a second, and software rendering on a small CI runner has
     // single frames of over two seconds, which read as 0 fps. So the check is that the counter
     // reported frames at some point, not its value at one instant.
@@ -336,6 +343,22 @@ try {
     await trafficChecks(page);
     await freeCameraChecks(page);
     await page.close();
+
+    // The plain page (M5.6, #95): no cache in a fresh browser, so it loads the weights compiled
+    // into the bundle and the network drives at once, without training.
+    {
+      const { page: wp, app: wa } = await open(base, 'bundled weights');
+      const w = wa && wa.weights;
+      if (!w || w.source !== 'bundled' || wa.driver !== 'net') fail(`bundled weights: ${JSON.stringify({ w, driver: wa && wa.driver })}`);
+      else {
+        const c0 = await wp.evaluate(() => ({ ...window.__app.car }));
+        const moved = await wp.waitForFunction(([x, z]) => Math.hypot(window.__app.car.x - x, window.__app.car.z - z) > 5, [c0.x, c0.z], { timeout: 90000 }).then(() => true, () => false);
+        const shown = await wp.evaluate(() => [document.getElementById('st-weights').textContent, document.getElementById('retrain').disabled]);
+        if (!moved || shown[0] !== 'beépített' || shown[1]) fail(`bundled weights: moved ${moved}, panel shows "${shown[0]}", retrain button disabled ${shown[1]}`);
+        console.log(`bundled weights: version ${w.version}, trained ${w.created} (${JSON.stringify(w.report)}); the network drives (cache: ${w.cache})`);
+      }
+      await wp.close();
+    }
 
     // #lanes draws the lane graph; look down on the avenue crossing of the default seed (87.5, 116.5).
     const { page: lanePage, app: laneApp } = await open(`${base}#lanes`, 'lanes');
@@ -460,6 +483,8 @@ try {
         const t0 = d.trainingBefore, t1 = d.trainingAfter;
         if (!(d.collect.samples === 200 && t1.trainSamples + t1.validationSamples === t0.trainSamples + t0.validationSamples + 200)) fail(`dagger-quick: sets ${JSON.stringify({ c: d.collect.samples, t0, t1 })}`);
         if (!(d.before.answers > 100 && d.after.answers > 100 && d.before.cars === 30)) fail(`dagger-quick: drives ${JSON.stringify({ b: d.before, a: d.after })}`);
+        // The lamps follow the lights during a scored drive (the frame loop does not run then).
+        if (!(d.before.lampUpdates >= d.before.answers && d.after.lampUpdates >= d.after.answers)) fail(`dagger-quick: lamps updated ${d.before.lampUpdates} / ${d.after.lampUpdates} times`);
         console.log(`dagger-quick: ${d.collect.samples} states labelled in ${d.collect.simulatedSeconds} simulated s (${d.collect.rescues} rescues); ` +
           `retrained on ${t1.trainSamples} + ${t1.validationSamples}; 15 s scores: rescues ${d.before.rescues} → ${d.after.rescues}, lateral ${d.before.lateral.mean} → ${d.after.lateral.mean} m`);
       }
@@ -468,7 +493,9 @@ try {
 
     // #train-quick (M4.4, #73): collection, two training rounds in a worker while the page keeps
     // drawing, then detection running in one worker per camera.
-    const { page: trPage, app: trApp } = await open(`${base}#train-quick`, 'train-quick');
+    // Since M5.6 #train is the whole training run: perception, demonstrations, driving, a short
+    // DAgger round, then the weights are cached and the network drives.
+    const { page: trPage, app: trApp } = await open(`${base}#train-quick`, 'train-quick', 600000);   // 2.5 min here
     const rep = trApp && trApp.perception && trApp.perception.report;
     if (!rep || rep.rounds.length !== 2) fail(`train-quick: no training report (${JSON.stringify(trApp && trApp.perception)})`);
     else {
@@ -500,6 +527,29 @@ try {
       }
       if (live) console.log(`train-quick: ${rep.views} views, ${rep.epochs} epochs in ${rep.seconds} s; validation accuracy ${r1.accuracy}% then ${r2.accuracy}% on ${r2.samples} samples; page at ${rep.mainFpsWhileTraining} frames/s while training; detection ${live.wide.ms} ms (wide) and ${live.narrow.ms} ms (narrow) per frame, ${live.wide.dropped + live.narrow.dropped} frames dropped`);
     }
+    // The cache (M5.6, #95): a reload of the plain page uses what #train-quick stored; a cached set
+    // of another version is ignored, and the bundled weights are used instead.
+    if (trApp && trApp.learned) {
+      const L = trApp.learned;
+      if (!(L.cached && trApp.weights.source === 'trained' && trApp.driver === 'net')) fail(`train-quick: learned ${JSON.stringify({ L, w: trApp.weights, d: trApp.driver })}`);
+      console.log(`train-quick: whole run ${L.seconds} s (${JSON.stringify(L.times)}), cached ${L.cached}`);
+      let loads = 0;
+      const reload = async () => {
+        await trPage.goto(`${base}?load=${++loads}`);           // a new URL each time: exactly one page load
+        await trPage.waitForFunction(() => window.__app && window.__app.phase === 'run', null, { timeout: 120000, polling: 500 }).catch(() => {});
+        return trPage.evaluate(() => ({ w: window.__app.weights, driver: window.__app.driver }));
+      };
+      const r1 = await reload();
+      if (!(r1.w && r1.w.source === 'cache' && r1.w.created === trApp.weights.created && r1.driver === 'net')) fail(`cache: reload gave ${JSON.stringify(r1)}`);
+      await trPage.evaluate(() => new Promise((done) => {
+        const req = indexedDB.open('onvezeto-auto', 1);
+        req.onsuccess = () => { const db = req.result, tx = db.transaction('kv', 'readwrite'), st = tx.objectStore('kv'), g = st.get('onvezeto-auto-weights');
+          g.onsuccess = () => { st.put({ ...g.result, version: -1 }, 'onvezeto-auto-weights'); }; tx.oncomplete = () => { db.close(); done(); }; };
+      }));
+      const r2 = await reload();
+      if (!(r2.w && r2.w.source === 'bundled' && /version/.test(r2.w.cache))) fail(`cache: a stale version gave ${JSON.stringify(r2)}`);
+      else console.log(`cache: reload used the cached set (${r1.w.created}); a stale version was ignored (${r2.w.cache}), bundled weights used`);
+    } else fail('train-quick: no learned report');
     await trPage.close();
 
     // #perception-quick (M4 exit run, #77): quick training, then 15 simulated s of driving with

@@ -38,6 +38,13 @@ export class PerceptionRunner {
     this.ready = false;
   }
 
+  /** Stops the workers (before a retrain starts new ones). */
+  close() {
+    for (const name of this.cameras) this.lanes[name].worker.terminate();
+    this.ready = false;
+    this.onDetections = null;
+  }
+
   _message(name, m) {
     const lane = this.lanes[name];
     if (m.type === 'detections') {

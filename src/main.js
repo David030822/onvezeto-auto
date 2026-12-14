@@ -50,6 +50,9 @@ import drivingWorkerCode from 'worker:./driving/worker.js';
 import { splitByStretch, packDriving, mergeDemos, DRIVING_TRAINING, DAGGER } from './train/driving.js';
 import { SPEED_SCALE } from './driving/net.js';
 import { SafetyLayer, ObstacleGrid } from './safety/safety.js';
+import { WeightCache, indexedDbStore, encodeWeights, decodeWeights, whyUnusable, paramSizes, WEIGHTS_VERSION } from './train/cache.js';
+import { drivingNet } from './driving/net.js';
+import bundledWeights from './weights/bundled.js';
 import { mulberry32 } from './noise.js';
 import { CLASSES } from './perception/classes.js';
 
@@ -76,6 +79,18 @@ const DATASET_RUN = /dataset/.test(hash);               // collect the perceptio
 const DEMOS_RUN = /demos/.test(hash);                   // record the expert's demonstrations and report them (M5.2)
 const SYNC_READ = /syncread/.test(hash);
 const AI_PANEL = /(^#|[#-])ai($|-)/.test(hash);           // open the "what the AI sees" panel at start (M4.7; also the I key)
+// M5.6 (#95): #train on its own is the whole training run (perception, demonstrations, driving,
+// one DAgger round), the one the "Tanítás újra" button starts; it caches the result. With another
+// run (#train-drive, #perception, ...) it trains perception only, as before. The plain page drives
+// with stored weights: the cache, else the bundled ones; #nocache skips the cache.
+const LEARN = TRAIN && !(SCORE || DATASET_RUN || DEMOS_RUN || DRIVE_RUN || DAGGER_RUN);
+const STORED = !TRAIN && !(SCORE || DATASET_RUN || DEMOS_RUN || DRIVE_RUN || DAGGER_RUN);
+const NOCACHE = /nocache/.test(hash);
+const EXPERT = /expert/.test(hash);
+// #eval (M5.7, #96): the stored networks drive 20 simulated minutes in traffic from the start
+// pose, scored against the simulator (collisions, red lights, safety interventions, lateral
+// error); with #nosafety for the comparison. #eval-quick drives 30 s. npm run drive-eval runs it.
+const EVAL = /eval/.test(hash);                     // start with the expert at the wheel even with stored weights
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
@@ -290,18 +305,22 @@ const egoPush = { egoSteerOffset: 0 }, pushedCtl = { steer: 0, throttle: 0, brak
 const netCtl = { steer: 0, throttle: 0, brake: 0 }, netPid = new SpeedController();
 let driving = null, netStall = 0;
 const rescuePoint = { x: 0, z: 0, heading: 0 };
-state.driveLive = { rescues: 0, actions: 0 };
+state.driveLive = { rescues: 0, lateralRescues: 0, stallRescues: 0, actions: 0 };
 function netControls() {
   expert.update(vehicle);
   // Standing while the expert would go: in traffic, while its IDM would accelerate (not at a red
   // light or behind a queue); in an empty city, while its speed profile is above walking pace.
-  const wouldGo = traffic ? traffic.ego.acc > 0.5 : expert.targetSpeed > 2;
+  // Not when the expert's only reason to move is to creep up to a stop line a few metres on: the
+  // safety layer stops for a red head a little short of the expert's line (M5.7), and that wait
+  // is not a stall.
+  const wouldGo = traffic ? traffic.ego.acc > 0.5 && traffic.ego.stopAt > 8 : expert.targetSpeed > 2;
   netStall = Math.abs(vehicle.speed) < 0.3 && wouldGo ? netStall + STEP : 0;
   if (Math.abs(expert.lateral) > DRIVE.rescueLateral || netStall > DRIVE.stallTime) {
     routePoint(expert.route, expert.s, rescuePoint);
     vehicle.x = rescuePoint.x; vehicle.z = rescuePoint.z; vehicle.heading = rescuePoint.heading;
     vehicle.speed = 0; vehicle.steer = 0;
     netPid.reset();
+    if (Math.abs(expert.lateral) > DRIVE.rescueLateral) state.driveLive.lateralRescues++; else state.driveLive.stallRescues++;
     netStall = 0;
     state.driveLive.rescues++;
     expert.update(vehicle);                                // its lateral error is 0 again
@@ -474,17 +493,23 @@ async function start() {
   placeSensors();
   if (DATASET_RUN) { await runDataset(); return; }
   if (DEMOS_RUN && rig) { if (TRAIN) await runTraining(); await runDemos(); return; }
-  if (TRAIN && rig) await runTraining();
+  if (LEARN && rig) await runLearning();
+  else if (TRAIN && rig) await runTraining();
+  const stored = STORED && rig ? await loadStoredWeights() : false;
   if ((DRIVE_RUN || DAGGER_RUN) && rig) {
     await runDemos();
     await runDrivingTraining();
     if (DAGGER_RUN) await runDagger(); else await runDrive();
   }
   if (SCORE && rig) { await runPerceptionScore(); return; }
+  if (EVAL) { await runEval(stored); return; }
   setView('chase');
-  if ((DRIVE_RUN || DAGGER_RUN) && driving) setDriver('net');              // after the scored drive, the network keeps driving
+  if ((((DRIVE_RUN || DAGGER_RUN || LEARN) && driving) || stored) && !EXPERT) setDriver('net');   // after training or a scored drive, the network drives
   if (AI_PANEL) setAiPanel(true);
   $('st-seed').textContent = String(seed);
+  showWeights();
+  $('retrain').disabled = !rig;
+  $('retrain').onclick = () => retrain().then(showWeights);
   progress('Kész', '', 1);
   $('loading').hidden = true;
   last = performance.now();
@@ -568,6 +593,7 @@ async function runTraining() {
   state.phase = 'collect';
   const views = QUICK ? DATASET.quickViews : DATASET.views;
   const epochs = QUICK ? TRAINING.quickEpochs : TRAINING.epochs;
+  if (runner) runner.close();                              // retraining starts from fresh workers
   runner = new PerceptionRunner(perceptionWorkerCode, rig.names);
   runner.onError = (err) => { console.error(err); state.perception.error = String(err.message || err); };
   const net = perceptionNet(mulberry32(seed));
@@ -591,13 +617,22 @@ async function runTraining() {
   const { weights, report } = await trainPerception(ctx, runner, { seed, views, epochs, net });
   if (ticking) { ticking = false; tickMs += performance.now() - tickStart; }
   report.mainFpsWhileTraining = +((ticks * 1000) / Math.max(1, tickMs)).toFixed(1);
+  await attachPerception(weights);
+  state.perceptionWeights = weights;
+  state.perception = { report: summarise(report), live: {} };
+  state.phase = 'world';
+}
+/** Loads perception weights into the runner (made if there is none) and feeds the tracker from it. */
+async function attachPerception(weights) {
+  if (!runner) {
+    runner = new PerceptionRunner(perceptionWorkerCode, rig.names);
+    runner.onError = (err) => { console.error(err); state.perception.error = String(err.message || err); };
+  }
   runner.onDetections = (name, hits, lane) => {
     tracker.update(hits, lane.pose.t);
     if (state.aiPanel.open) aiView.drawHits(name, hits);
   };
   await runner.load(weights);
-  state.perception = { report: summarise(report), live: {} };
-  state.phase = 'world';
 }
 function summarise(r) {
   const pct = (v) => (v === null ? null : Math.round(v * 1000) / 10);
@@ -737,7 +772,7 @@ async function runDemos() {
     groundSeen: +(meanChannel(r, CH.ground)).toFixed(3), paintSeen: +(meanChannel(r, CH.paint)).toFixed(4),
   };
   progress('Kész', `${r.count} minta`, 1);
-  if (!DRIVE_RUN && !DAGGER_RUN) state.phase = 'done';
+  if (DEMOS_RUN) state.phase = 'done';
 }
 // Training the driving network (M5.3, #92) in a worker on the demonstrations just recorded, with
 // whole 20 s stretches held out for validation (train/driving.js).
@@ -748,7 +783,8 @@ async function runDrivingTraining(o = {}) {
   // The quick run records only 50 s, so its stretches are shorter to leave something to validate on.
   const { train, val } = splitByStretch(demos.times, QUICK ? { stretch: 4 } : {});
   const turnCopies = o.turnCopies ?? DRIVING_TRAINING.turnCopies, turnAbove = o.turnAbove ?? DRIVING_TRAINING.turnAbove;
-  const tr = packDriving(demos, train, { turnAbove, turnCopies }), va = packDriving(demos, val);
+  const { startBelow, startAbove, startCopies } = DRIVING_TRAINING;
+  const tr = packDriving(demos, train, { turnAbove, turnCopies, startBelow, startAbove, startCopies }), va = packDriving(demos, val);
   // The best constant answers (medians of the training labels, one per sample), as a floor for the errors.
   const median = (j, scale) => { const a = Array.from(train, (k) => demos.labels[k * 2 + j] / scale); a.sort((p, q) => p - q); return a[a.length >> 1]; };
   const ms = median(0, 1), mv = median(1, SPEED_SCALE);
@@ -756,7 +792,7 @@ async function runDrivingTraining(o = {}) {
   for (let k = 0; k < va.count; k++) { cs += Math.abs(va.Y[k * 2] - ms); cv += Math.abs(va.Y[k * 2 + 1] - mv) * SPEED_SCALE; }
   const constant = { steerMae: +(cs / Math.max(1, va.count)).toFixed(4), speedMae: +(cv / Math.max(1, va.count)).toFixed(3) };
   const epochs = o.epochs || (QUICK ? DRIVING_TRAINING.quickEpochs : DRIVING_TRAINING.epochs);
-  const curve = [], counts = { trainSamples: tr.distinct, trainRows: tr.count, validationSamples: va.count, turnAbove, turnCopies };
+  const curve = [], counts = { trainSamples: tr.distinct, trainRows: tr.count, validationSamples: va.count, turnAbove, turnCopies, startCopies };
   driving = driving || new DrivingRunner(drivingWorkerCode);
   progress('Vezetés tanítása', `${counts.trainSamples} minta`, 0);
   await nextFrame();
@@ -798,7 +834,7 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
   vehicle.x = p0.x; vehicle.z = p0.z; vehicle.heading = p0.heading; vehicle.speed = 0; vehicle.steer = 0;
   planner = expert.planner = new RoutePlanner(world.lanes, (seed * 7 + trips) >>> 0);
   setDriver('net');
-  state.driveLive.rescues = 0;
+  state.driveLive.rescues = 0; state.driveLive.lateralRescues = 0; state.driveLive.stallRescues = 0;
   const startClock = simClock, startDistance = vehicle.distance, crashesBefore = events.counts.collision;
   const sBefore = { ...state.safety, causes: { ...state.safety.causes } };
   const redBefore = traffic ? traffic.ego.redRuns : 0, recCtx = { traffic, push: egoPush, car: vehicle, expert };
@@ -811,8 +847,14 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
     if ((steps & 7) === 0) lat.push(e);
   };
   const t0 = performance.now();
+  let lampUpdates = 0;
   while (simClock - startClock < seconds && !(rec && rec.full)) {
     pose.t = simClock; pose.x = vehicle.x; pose.z = vehicle.z; pose.heading = vehicle.heading;
+    // The lamps show the lights' state now. The frame loop, which otherwise sets them, does not
+    // run during a scored drive: without this the cameras saw the lamps as they were when the
+    // drive began, for the whole drive (found in the M6 work; scores and DAgger rounds before
+    // that were taken with frozen lamps).
+    if (signals) { signals.update(simClock); lampUpdates++; }
     rig.captureAt('wide', vehicle.x, vehicle.z, vehicle.heading);
     if (runner) {
       rig.captureAt('narrow', vehicle.x, vehicle.z, vehicle.heading);
@@ -860,7 +902,7 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
     seconds, wallSeconds: +((performance.now() - t0) / 1000).toFixed(1), km: +km.toFixed(3),
     meanSpeedKmh: +((km * 3600) / seconds).toFixed(1),
     lateral: { mean: +(latSum / Math.max(1, steps)).toFixed(3), p95: +(lat[Math.floor(0.95 * (lat.length - 1))] || 0).toFixed(3), max: +latMax.toFixed(3), over1m: +(latOver / Math.max(1, steps)).toFixed(4) },
-    rescues: state.driveLive.rescues,
+    rescues: state.driveLive.rescues, lateralRescues: state.driveLive.lateralRescues, stallRescues: state.driveLive.stallRescues, lampUpdates,
     kmPerRescue: state.driveLive.rescues ? +(km / state.driveLive.rescues).toFixed(3) : null,
     junctions, answers, steerMaeVsExpert: +(steerErr / Math.max(1, answers)).toFixed(4), speedMaeVsExpert: +(speedErr / Math.max(1, answers)).toFixed(3),
     actMs: +(ms / Math.max(1, answers)).toFixed(2), collisions: events.counts.collision - crashesBefore,
@@ -881,6 +923,22 @@ function safetyReport(before) {
   return { on: true, interventions: st.interventions - before.interventions, overrideSeconds: +((st.steps - before.steps) * STEP).toFixed(1),
     brakeSeconds: +((st.brakeSteps - before.brakeSteps) * STEP).toFixed(2), causes, gridMs: st.gridMs };
 }
+async function runEval(stored) {
+  if (!stored || !rig) { state.eval = { error: `no stored networks (${JSON.stringify(state.weights)})` }; state.phase = 'error'; return; }
+  const seconds = QUICK ? 30 : 1200;
+  await runDrive(seconds);
+  const d = state.drive, s = d.safety;
+  state.eval = {
+    seed, seconds, safety: SAFETY_ON, weights: state.weights.source, km: d.km, meanSpeedKmh: d.meanSpeedKmh,
+    collisions: d.collisions, redRuns: d.redRuns, rescues: d.rescues, lateralRescues: d.lateralRescues, stallRescues: d.stallRescues, junctions: d.junctions, lateral: d.lateral,
+    interventions: s.on ? s.interventions : null, kmPerIntervention: s.on && s.interventions ? +(d.km / s.interventions).toFixed(3) : null,
+    safetyCauses: s.on ? s.causes : null, overrideSeconds: s.on ? s.overrideSeconds : null, brakeSeconds: s.on ? s.brakeSeconds : null,
+    wallSeconds: d.wallSeconds,
+    events: events.list.filter((e) => e.type === 'collision' || e.type === 'red').slice(-20),
+  };
+  progress('Kész', `${d.km} km, ${d.collisions} ütközés, ${d.redRuns} piros`, 1);
+  state.phase = 'done';
+}
 // The speed label the demonstrations use (demos.js): in traffic where the expert's IDM acceleration
 // takes it in 1 s, otherwise its speed profile.
 const SCORE_TRIPS = 1, DAGGER_TRIPS = 2;                   // planner seeds for scoring and for DAgger's own drive
@@ -895,17 +953,98 @@ function expertSpeedLabel() {
 async function runDagger() {
   await runDrive();
   const before = state.drive;
-  const count = QUICK ? 200 : DAGGER.samples;
-  const rec = new DemoRecorder({ seed: seed + 1, capacity: count, inputSize: INPUT_SIZE, demo: DAGGER.demo,
-    observe: (ctx, out, offset) => out.set(driving.inputs, offset) });   // the vector the network just answered
-  await runDrive(QUICK ? 120 : DAGGER.maxSeconds, { rec, trips: DAGGER_TRIPS });
-  const collect = state.drive, added = rec.result();
-  state.demoData = mergeDemos(state.demoData, added);
+  const collect = await daggerCollect();
   const first = state.drivingTraining;
   await runDrivingTraining();
   await runDrive();
-  state.dagger = { before, collect: { ...collect, samples: added.count }, after: state.drive, trainingBefore: first, trainingAfter: state.drivingTraining };
+  state.dagger = { before, collect, after: state.drive, trainingBefore: first, trainingAfter: state.drivingTraining };
 }
+// The DAgger drive: the network drives while the expert labels its states; merged into the demonstrations.
+async function daggerCollect(seconds = QUICK ? 120 : DAGGER.maxSeconds) {
+  const count = QUICK ? 200 : DAGGER.samples;
+  const rec = new DemoRecorder({ seed: seed + 1, capacity: count, inputSize: INPUT_SIZE, demo: DAGGER.demo,
+    observe: (ctx, out, offset) => out.set(driving.inputs, offset) });   // the vector the network just answered
+  await runDrive(seconds, { rec, trips: DAGGER_TRIPS });
+  const added = rec.result();
+  state.demoData = mergeDemos(state.demoData, added);
+  return { ...state.drive, samples: added.count };
+}
+
+// The whole training run (M5.6, #95): what #train and the "Tanítás újra" button do. Perception
+// first (so the demonstrations carry tracks, light state and lead gap), then the expert's
+// demonstrations in traffic, the driving network, and one DAgger round without the scored drives
+// around it. The result goes to the cache; `npm run pretrain` takes it from state.learnedSet.
+const cache = new WeightCache(NOCACHE ? null : indexedDbStore());
+async function runLearning() {
+  const t0 = performance.now(), times = {};
+  let t = t0;
+  const lap = (k) => { const n = performance.now(); times[k] = +((n - t) / 1000).toFixed(1); t = n; };
+  await runTraining(); lap('perception');
+  await runDemos(); lap('demonstrations');
+  await runDrivingTraining(); lap('driving');
+  const collect = await daggerCollect(QUICK ? 20 : DAGGER.maxSeconds); lap('daggerDrive');   // quick: a short round, for the tests
+  await runDrivingTraining(); lap('daggerTraining');
+  const p = state.perception.report, rounds = p.rounds;
+  const set = {
+    version: WEIGHTS_VERSION, seed, created: new Date().toISOString(), quick: QUICK,
+    networks: { perception: encodeWeights(state.perceptionWeights), driving: encodeWeights(state.drivingWeights) },
+    report: {
+      perception: { views: p.views, samples: rounds[rounds.length - 1].samples, accuracy: rounds[rounds.length - 1].accuracy },
+      driving: { samples: state.drivingTraining.trainSamples + state.drivingTraining.validationSamples, daggerSamples: collect.samples, validation: state.drivingTraining.validation },
+      seconds: +((performance.now() - t0) / 1000).toFixed(1), times,
+    },
+  };
+  progress('Mentés', 'A súlyok a böngészőbe kerülnek', 1);
+  const cached = await cache.save(set);
+  state.learnedSet = set;
+  state.learned = { ...set.report, cached };
+  state.weights = { source: 'trained', version: WEIGHTS_VERSION, created: set.created, cached };
+}
+
+// The plain page (M5.6): weights from the cache, else the bundled ones (npm run pretrain), each
+// only if its version and the networks' shapes fit; otherwise the expert drives and the button
+// offers training.
+async function loadStoredWeights() {
+  const nets = { perception: perceptionNet(mulberry32(1)), driving: drivingNet(mulberry32(1)) };
+  const specs = {}, sizes = {};
+  for (const k in nets) { specs[k] = nets[k].spec(); sizes[k] = paramSizes(nets[k]); }
+  progress('Hálók betöltése', 'Mentett súlyok keresése', 0.9);
+  let set = await cache.load(specs, sizes), source = 'cache', bundled = null;
+  const cached = cache.why;
+  if (!set) {
+    bundled = whyUnusable(bundledWeights, specs, sizes);
+    if (!bundled) { set = bundledWeights; source = 'bundled'; }
+  }
+  state.weights = { source: set ? source : 'none', cache: cached, bundled, version: WEIGHTS_VERSION, created: set ? set.created : null, report: set ? set.report : null };
+  if (!set) return false;
+  state.perception = { report: null, live: {}, source };
+  await attachPerception(decodeWeights(set.networks.perception));
+  state.perceptionWeights = decodeWeights(set.networks.perception);
+  driving = driving || new DrivingRunner(drivingWorkerCode);
+  await driving.load(decodeWeights(set.networks.driving));
+  return true;
+}
+
+const WEIGHT_SOURCES = { cache: 'mentett', bundled: 'beépített', trained: 'most tanított', none: 'nincsenek' };
+function showWeights() { $('st-weights').textContent = state.weights ? WEIGHT_SOURCES[state.weights.source] : '–'; }
+// "Tanítás újra": the whole training run on the live page, then the new networks drive.
+async function retrain() {
+  if (state.phase !== 'run' || !rig) return;
+  state.phase = 'world';                                   // the frame loop idles meanwhile
+  $('loading').hidden = false;
+  try {
+    await runLearning();
+  } catch (err) {
+    console.error(err);
+    state.learnError = String(err && err.message ? err.message : err);
+  }
+  setDriver(driving && driving.ready ? 'net' : 'expert');
+  progress('Kész', '', 1);
+  $('loading').hidden = true;
+  last = performance.now();
+  state.phase = 'run';
+}
+state.retrain = retrain;
 
 state.trainDriving = (o) => runDrivingTraining(o).then(() => state.drivingTraining);
 state.scoreDrive = (seconds) => (driving && driving.ready ? runDrive(seconds).then(() => state.drive) : null);
