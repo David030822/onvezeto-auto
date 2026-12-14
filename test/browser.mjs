@@ -471,7 +471,8 @@ async function xrChecks() {
   const resumed = await page.waitForFunction((n) => window.__app.frameCount > n + 5, f0, { timeout: 30000 }).then(() => true, () => false);
   const after = await page.evaluate(() => ({ view: window.__app.viewMode, button: document.getElementById('xr').textContent }));
   await page.close();
-  if (errors.length) fail(`xr: errors ${JSON.stringify(errors.slice(0, 3))}`);
+  const real = errors.filter((e) => !/ERR_FAILED|net::/.test(e));          // blocked font requests, as in open()
+  if (real.length) fail(`xr: errors ${JSON.stringify(real.slice(0, 3))}`);
   else if (!shown[0] || !shown[1]) fail(`xr: buttons shown ${JSON.stringify(shown)}`);
   else if (!started || during.view !== 'cockpit' || !during.xr.presenting) fail(`xr: the session did not render (${JSON.stringify(during)})`);
   else if (Math.abs(during.mock - during.xr.frames) > 3) fail(`xr: ${during.xr.frames} page frames for ${during.mock} headset frames`);
