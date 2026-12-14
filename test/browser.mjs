@@ -474,7 +474,9 @@ async function xrChecks() {
   const during = await page.evaluate(() => ({ xr: { ...window.__app.xr }, view: window.__app.viewMode,
     wide: window.__app.perception.live.wide ? window.__app.perception.live.wide.done : 0, mock: window.__xrMock.session.frames }));
   await page.screenshot({ path: 'shot-xr.png' });
-  await page.click('#xr');
+  // The button's own click handler, without Playwright's scroll-into-view: under load the
+  // panel's stats can push it past the bottom of the 760 px test window.
+  await page.evaluate(() => document.getElementById('xr').click());
   const ended = await page.evaluate(() => ({ ...window.__app.xr }));
   const f0 = await page.evaluate(() => window.__app.frameCount);
   const resumed = await page.waitForFunction((n) => window.__app.frameCount > n + 5, f0, { timeout: 30000 }).then(() => true, () => false);
