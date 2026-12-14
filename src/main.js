@@ -52,6 +52,7 @@ import { splitByStretch, packDriving, mergeDemos, DRIVING_TRAINING, DAGGER } fro
 import { SPEED_SCALE } from './driving/net.js';
 import { SafetyLayer, ObstacleGrid } from './safety/safety.js';
 import { GuardLog, GUARD_LOG } from './ui/guard-log.js';
+import { Shadow, shadowText } from './driving/shadow.js';
 import { BAD, pickStopped, pickWalker, pickRed, runSeed, summarize } from './sim/bad-driver.js';
 import { WeightCache, indexedDbStore, encodeWeights, decodeWeights, whyUnusable, paramSizes, WEIGHTS_VERSION } from './train/cache.js';
 import { drivingNet } from './driving/net.js';
@@ -320,6 +321,8 @@ function setDriver(mode) {
   if (mode === 'net') { netPid.reset(); netStall = 0; }
   safetyReady = false;                                     // until the next wide image
   const shown = safetyOn();
+  $('ai-shadow').hidden = !(mode === 'manual' && driving && driving.ready);
+  if (mode === 'manual') { shadow.reset(); shadowSeen = driving ? driving.action.id : -1; $('ai-shadow').textContent = 'Az MI ezt tenné: vár a következő képre'; }
   $('ai-safety').hidden = !shown;
   if (shown) $('ai-safety').textContent = 'Biztonsági réteg: vár a következő képre';
   if (traffic) traffic.setEgoDriven(mode === 'expert');
@@ -476,6 +479,9 @@ function safetyOn() { return state.driver === 'net' ? SAFETY_ON : state.driver =
 // Safety interventions, counted and logged once per episode: an episode starts when the layer
 // first overrides the controls and ends after SAFETY_QUIET s without an override.
 const guardLog = new GuardLog($('guard'));
+const shadow = new Shadow();
+let shadowSeen = -1;
+state.shadow = () => shadow.stats();
 state.guardLog = () => guardLog.snapshot();
 const safety = new SafetyLayer(CAR), safetyGrid = new ObstacleGrid(), safetyLight = { cls: 0, distance: Infinity };
 const SAFETY_QUIET = 1;
@@ -523,9 +529,17 @@ const driveTurn = { turn: null, distance: Infinity, at: -1 }, driveLight = { cls
 const driveV = { speed: 0, limit: 0, turn: null, turnDistance: Infinity, light: null, lead: null };
 const NO_TRACKS = Object.freeze([]);
 function driveInputs(out, gridData, tracks, pose) {
-  nextTurn(expert.route, expert.s, driveTurn);
-  driveV.speed = vehicle.speed; driveV.turn = driveTurn.turn; driveV.turnDistance = driveTurn.distance;
-  driveV.limit = limitAt(world.lanes, expert.route, expert.s);
+  driveV.speed = vehicle.speed;
+  if (state.driver === 'manual') {
+    // Shadow mode (M6.5): a person driving by hand has no planned route, so no next turn; the
+    // posted limit is the one where the car is, as the guardian's limiter has it.
+    driveV.turn = null; driveV.turnDistance = Infinity;
+    driveV.limit = Number.isFinite(guardLimit) ? guardLimit : limitAt(world.lanes, expert.route, expert.s);
+  } else {
+    nextTurn(expert.route, expert.s, driveTurn);
+    driveV.turn = driveTurn.turn; driveV.turnDistance = driveTurn.distance;
+    driveV.limit = limitAt(world.lanes, expert.route, expert.s);
+  }
   driveV.light = lightAhead(tracks, pose, driveLight);
   driveV.lead = leadAhead(tracks, pose, driveLead);
   fillInputs(out, 0, gridData, driveV);
@@ -543,6 +557,12 @@ function loop(now) {
   stepCar(dt);
   if (signals) state.lights.greens = signals.update(simClock);
   state.lights.t = simClock;
+  // Shadow mode (M6.5): each new answer of the network against what the person does now.
+  if (state.driver === 'manual' && driving && driving.action.id !== shadowSeen) {
+    shadowSeen = driving.action.id;
+    shadow.add(driving.action, vehicle.steer / VEHICLE.maxSteer, vehicle.speed);
+    if (state.aiPanel.open) $('ai-shadow').textContent = shadowText(shadow.last);
+  }
   // The guardian's line over the view (M6.3) while the layer acts, and its log fading out.
   guardLog.update(simClock, safetyOn() && simClock - safetyActedAt < GUARD_LOG.holdNow, safety.out, vehicle.speed);
   if (state.viewMode === 'chase') chase.update(vehicle, dt);
@@ -559,7 +579,11 @@ function loop(now) {
       grid.paintFrame(rig.cams.wide, vehicle);
       if (runner) grid.paintTracks(tracker.confirmed(now / 1000, confirmedNow), vehicle);
       gridFrames++;
-      if (state.driver === 'manual') paintSafety(runner ? confirmedNow : NO_TRACKS);
+      if (state.driver === 'manual') {
+        paintSafety(runner ? confirmedNow : NO_TRACKS);
+        // Shadow mode (M6.5): the network answers the same inputs; its answer is only compared.
+        if (driving && driving.ready) driving.submit((buf) => driveInputs(buf, grid.data, runner ? confirmedNow : NO_TRACKS, vehicle));
+      }
       if (state.driver === 'net' && driving) {
         paintSafety(runner ? confirmedNow : NO_TRACKS);
         if (driving.submit((buf) => driveInputs(buf, grid.data, runner ? confirmedNow : NO_TRACKS, vehicle))) state.driveLive.actions++;

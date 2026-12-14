@@ -292,6 +292,11 @@ async function gamepadChecks(page) {
   await button(7, 1);
   const moved = await page.waitForFunction(([x, z]) => Math.hypot(window.__app.car.x - x, window.__app.car.z - z) > 3, [c0.x, c0.z], { timeout: 90000 }).then(() => true, () => false);
   const during = await page.evaluate(() => window.__app.gamepad());
+  // Shadow mode (M6.5, #108): with the networks loaded, the driving network answered alongside
+  // at the grid rate and its answers were compared with the pad's driving; without them, none.
+  const sh = await page.evaluate(() => ({ s: window.__app.shadow(), nets: !!(window.__app.weights && window.__app.weights.source !== 'none') }));
+  if (sh.nets ? !(sh.s.samples > 0) : sh.s.samples !== 0) fail(`shadow: ${JSON.stringify(sh.s)} with networks ${sh.nets}`);
+  else console.log(`shadow: ${sh.s.samples} answers compared (networks loaded: ${sh.nets}), steering difference ${sh.s.steerMae}, speed difference ${sh.s.speedMae} m/s, ${sh.s.disagreements} disagreements`);
   await button(7, 0);
   await button(6, 1);
   const stopped = await page.waitForFunction(() => Math.abs(window.__app.car.speed) < 0.1, null, { timeout: 60000 }).then(() => true, () => false);
