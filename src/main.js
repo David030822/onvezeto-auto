@@ -81,6 +81,7 @@ const SAFETY_ON = !/nosafety/.test(hash);               // the safety layer unde
 const GUARDIAN_ON = !/noguardian/.test(hash);           // the same layer under a person's controls (M6.1); #noguardian for the comparison
 const GUARD_LIMITER = !/nolimiter/.test(hash);          // the guardian's speed limiter (M6.2); #nolimiter turns it off
 const LANE_KEEP_ON = !/nolanekeep/.test(hash);          // the lane-departure nudge under a person (M6.4); #nolanekeep turns it off
+const GUARD_SIGNALS = !/nosignals/.test(hash);          // signalled junctions from the sat-nav (M6.2); #nosignals turns them off
 const SCORE = /perception/.test(hash);                  // the M4 exit run: train, then score perception while driving (#77)
 const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-dump.mjs, tools/perception-lab.mjs)
 const TRAIN = /train/.test(hash) || (SCORE && !DUMP);                       // collect, train the perception network, then drive (M4.4)
@@ -458,7 +459,9 @@ function netControls() {
 // the newest wide image and tracks, along the wheels' arc. In R or rolling back, the same layer
 // swept backwards through the rear camera's obstacles (M6.7, guardReverse).
 const guardedCtl = { steer: 0, throttle: 0, brake: 0, reverse: false };
-let guardLimit = Infinity, guardLimitAt = -Infinity;
+let guardLimit = Infinity, guardLimitAt = -Infinity, guardSignal = Infinity, guardHeads = null;
+const guardLanePoint = { x: 0, z: 0, heading: 0 };
+const GUARD_SIGNAL_RANGE = 80;                             // m of signalled stop line the sat-nav passes on
 const GUARD_BLIND_SPEED = 2;                               // m/s the throttle works up to before the first image
 function guardManual(ctl) {
   if (!GUARDIAN_ON) return ctl;
@@ -472,15 +475,30 @@ function guardManual(ctl) {
     return guardedCtl;
   }
   guardedCtl.steer = steer; guardedCtl.throttle = ctl.throttle; guardedCtl.brake = ctl.brake; guardedCtl.reverse = ctl.reverse;
-  // The posted limit where the car is, as the sat-nav shows it, looked up every 0.1 s.
+  // The posted limit where the car is, as the sat-nav shows it, looked up every 0.1 s, and the
+  // stop line of a signalled junction ahead in the car's lane (map data, never the light's colour;
+  // M6.2, decided with David on 2026-12-14). Between lookups the line comes closer by the distance
+  // driven. A lane the car points across or against (it is drifting over the centre line) has none.
   if (simClock - guardLimitAt >= 0.1) {
     const here = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
-    guardLimit = here.lane >= 0 ? world.lanes.lanes[here.lane].speed : Infinity;
+    const lane = here.lane >= 0 ? world.lanes.lanes[here.lane] : null;
+    guardLimit = lane ? lane.speed : Infinity;
+    guardSignal = Infinity; guardHeads = null;
+    if (lane && signalMap && signalMap[lane.id] && lane.stopS - here.s < GUARD_SIGNAL_RANGE) {
+      pointAt(lane, here.s, guardLanePoint);
+      if (Math.cos(vehicle.heading - guardLanePoint.heading) > 0.8) { guardSignal = lane.stopS - here.s; guardHeads = signalMap[lane.id]; }
+    }
     guardLimitAt = simClock;
-  }
+  } else guardSignal -= vehicle.speed * STEP;
   if (GUARD_LIMITER) state.safety.limited += safety.limitSpeed(guardedCtl, vehicle.speed, guardLimit) ? STEP : 0;
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
-    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock });
+    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock,
+    signal: GUARD_SIGNALS ? guardSignal : Infinity, signalHeads: guardHeads });
+  if (safety.gaveUp !== state.safety.signalGiveUps) {
+    // Two light cycles at a signalled line without seeing its head: the person is let go (logged).
+    state.safety.signalGiveUps = safety.gaveUp;
+    events.add('safety', simClock, ['ego'], vehicle.x, vehicle.z, { driver: state.driver, cause: 'signal', gaveUp: true, speed: 0, brake: false });
+  }
   noteSafety(safety.guard(guardedCtl, vehicle.speed, VEHICLE.brakeDecel), out);
   return guardedCtl;
 }
@@ -604,7 +622,7 @@ const safety = new SafetyLayer(CAR), safetyGrid = new ObstacleGrid(), safetyLigh
 const SAFETY_QUIET = 1;
 let safetyTracks = [], safetyReady = false, safetyQuiet = Infinity;
 state.safetyLayer = safety; state.safetyGrid = safetyGrid;
-state.safety = { on: SAFETY_ON, guardian: GUARDIAN_ON, limiter: GUARD_LIMITER, limited: 0, interventions: 0, manual: 0, steps: 0, brakeSteps: 0, causes: { obstacle: 0, car: 0, pedestrian: 0, red: 0, lane: 0 }, gridMs: 0 };
+state.safety = { on: SAFETY_ON, guardian: GUARDIAN_ON, limiter: GUARD_LIMITER, signals: GUARD_SIGNALS, limited: 0, signalGiveUps: 0, interventions: 0, manual: 0, steps: 0, brakeSteps: 0, causes: { obstacle: 0, car: 0, pedestrian: 0, red: 0, signal: 0, lane: 0 }, gridMs: 0 };
 let safetyActedAt = -Infinity;                             // sim time the layer last changed the controls (the HUD banner)
 let safetyActedOut = safety.out;                           // the output that acted then (the forward or the rear layer's)
 function noteSafety(acted, out, rear = false) {
@@ -822,7 +840,32 @@ async function start() {
 }
 // Traffic lights (M3.1): the controller is simulator state; the hardware is part of the world group
 // so it goes when the world does.
-let lights = null, signals = null;
+let lights = null, signals = null, signalMap = null;
+/**
+ * The sat-nav's map of signal posts (M6.2, decided with David on 2026-12-14): for each road lane
+ * that ends at a signalled stop line, where its head stands and where the other heads of that
+ * junction stand (vehicle and pedestrian), as [x0, z0, x1, z1, ...] with its own first. Where the
+ * lights are, never their colour. The guardian takes a tracked head for this line's only when it
+ * lies nearest this lane's post: the cross streets' heads stand as close, side-on, and the first
+ * runs drove on a green read from one of them while ours was red.
+ */
+function buildSignalMap(graph, lights, heads) {
+  const map = new Array(graph.lanes.length).fill(null);
+  for (const lane of graph.lanes) {
+    const node = lights.laneNode[lane.id];
+    if (node < 0) continue;
+    let right = lane;                                       // the post stands beside the rightmost lane
+    while (right.right !== -1) right = graph.lanes[right.right];
+    const own = heads.find((h) => h.lane === right.id);
+    if (!own) continue;
+    const others = heads.filter((h) => h !== own && (h.lane !== undefined ? lights.laneNode[h.lane] === node : h.crossing && h.crossing.node === node));
+    const xz = new Float64Array(2 + 2 * others.length);
+    xz[0] = own.x; xz[1] = own.z;
+    others.forEach((h, k) => { xz[2 + 2 * k] = h.x; xz[3 + 2 * k] = h.z; });
+    map[lane.id] = xz;
+  }
+  return map;
+}
 state.lights = { t: 0, greens: 0 };
 // Speed-limit signs (#65): two draw calls for all of them.
 let signPosts = [];
@@ -838,6 +881,7 @@ function placeSigns() {
 function placeSignals() {
   lights = new TrafficLights(world.city, world.lanes);
   signals = buildSignalMeshes(world, lights, makeSolidMaterial(), rngFor(seed, SALT.lights));
+  signalMap = buildSignalMap(world.lanes, lights, signals.heads);
   world.group.add(signals.hardware, signals.lamps);
   signals.update(simClock);
   state.lights.count = signals.count;
