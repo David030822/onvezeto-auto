@@ -396,7 +396,7 @@ function netControls() {
 // the newest wide image and tracks, along the wheels' arc. Forward only; in R or rolling back it
 // stays out (its band is swept ahead of the car; the rear camera comes with M6.7).
 const guardedCtl = { steer: 0, throttle: 0, brake: 0, reverse: false };
-let guardLimit = Infinity, guardLimitAt = -Infinity, guardSignal = Infinity;
+let guardLimit = Infinity, guardLimitAt = -Infinity, guardSignal = Infinity, guardHeads = null;
 const guardLanePoint = { x: 0, z: 0, heading: 0 };
 const GUARD_SIGNAL_RANGE = 80;                             // m of signalled stop line the sat-nav passes on
 const GUARD_BLIND_SPEED = 2;                               // m/s the throttle works up to before the first image
@@ -418,17 +418,17 @@ function guardManual(ctl) {
     const here = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
     const lane = here.lane >= 0 ? world.lanes.lanes[here.lane] : null;
     guardLimit = lane ? lane.speed : Infinity;
-    guardSignal = Infinity;
-    if (lane && lane.signal && lane.stopS !== null && lane.stopS - here.s < GUARD_SIGNAL_RANGE) {
+    guardSignal = Infinity; guardHeads = null;
+    if (lane && signalMap && signalMap[lane.id] && lane.stopS - here.s < GUARD_SIGNAL_RANGE) {
       pointAt(lane, here.s, guardLanePoint);
-      if (Math.cos(vehicle.heading - guardLanePoint.heading) > 0.8) guardSignal = lane.stopS - here.s;
+      if (Math.cos(vehicle.heading - guardLanePoint.heading) > 0.8) { guardSignal = lane.stopS - here.s; guardHeads = signalMap[lane.id]; }
     }
     guardLimitAt = simClock;
   } else guardSignal -= vehicle.speed * STEP;
   if (GUARD_LIMITER) state.safety.limited += safety.limitSpeed(guardedCtl, vehicle.speed, guardLimit) ? STEP : 0;
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
     tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock,
-    signal: GUARD_SIGNALS ? guardSignal : Infinity });
+    signal: GUARD_SIGNALS ? guardSignal : Infinity, signalHeads: guardHeads });
   if (safety.gaveUp !== state.safety.signalGiveUps) {
     // Two light cycles at a signalled line without seeing its head: the person is let go (logged).
     state.safety.signalGiveUps = safety.gaveUp;
@@ -633,7 +633,32 @@ async function start() {
 }
 // Traffic lights (M3.1): the controller is simulator state; the hardware is part of the world group
 // so it goes when the world does.
-let lights = null, signals = null;
+let lights = null, signals = null, signalMap = null;
+/**
+ * The sat-nav's map of signal posts (M6.2, decided with David on 2026-12-14): for each road lane
+ * that ends at a signalled stop line, where its head stands and where the other heads of that
+ * junction stand (vehicle and pedestrian), as [x0, z0, x1, z1, ...] with its own first. Where the
+ * lights are, never their colour. The guardian takes a tracked head for this line's only when it
+ * lies nearest this lane's post: the cross streets' heads stand as close, side-on, and the first
+ * runs drove on a green read from one of them while ours was red.
+ */
+function buildSignalMap(graph, lights, heads) {
+  const map = new Array(graph.lanes.length).fill(null);
+  for (const lane of graph.lanes) {
+    const node = lights.laneNode[lane.id];
+    if (node < 0) continue;
+    let right = lane;                                       // the post stands beside the rightmost lane
+    while (right.right !== -1) right = graph.lanes[right.right];
+    const own = heads.find((h) => h.lane === right.id);
+    if (!own) continue;
+    const others = heads.filter((h) => h !== own && (h.lane !== undefined ? lights.laneNode[h.lane] === node : h.crossing && h.crossing.node === node));
+    const xz = new Float64Array(2 + 2 * others.length);
+    xz[0] = own.x; xz[1] = own.z;
+    others.forEach((h, k) => { xz[2 + 2 * k] = h.x; xz[3 + 2 * k] = h.z; });
+    map[lane.id] = xz;
+  }
+  return map;
+}
 state.lights = { t: 0, greens: 0 };
 // Speed-limit signs (#65): two draw calls for all of them.
 let signPosts = [];
@@ -649,6 +674,7 @@ function placeSigns() {
 function placeSignals() {
   lights = new TrafficLights(world.city, world.lanes);
   signals = buildSignalMeshes(world, lights, makeSolidMaterial(), rngFor(seed, SALT.lights));
+  signalMap = buildSignalMap(world.lanes, lights, signals.heads);
   world.group.add(signals.hardware, signals.lamps);
   signals.update(simClock);
   state.lights.count = signals.count;

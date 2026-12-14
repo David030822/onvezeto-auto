@@ -299,13 +299,14 @@ test('a red head seen only now and then still stops the car; green or passing th
 });
 
 test('signalled junction from the map: no head seen, the car stops at the line; seen green, it drives through', () => {
-  const line = 45, head = line + 3.6;                   // the stop line from the sat-nav; the head stands beyond it
+  const line = 45;                                      // the stop line from the sat-nav; the head stands beside it
+  const head = (cls) => [{ cls, px: line, pz: 2.65, vx: 0, vz: 0 }];   // on the kerb, right of the lane
   const run = (seen, seconds = 12) => {
     const car = new Vehicle({ x: 0, z: 0, heading: 0, speed: 50 / 3.6 }), layer = new SafetyLayer(CAR);
     const ctl = { steer: 0, throttle: 0, brake: 0 };
     let t = 0;
     for (let i = 0; i < seconds / STEP; i++, t += STEP) {
-      if (i % 6 === 0) layer.check({ pose: car, speed: car.speed, steer: 0, light: seen(car, t), t, signal: line - car.x });
+      if (i % 6 === 0) layer.check({ pose: car, speed: car.speed, steer: 0, tracks: seen(car, t), t, signal: line - car.x });
       ctl.throttle = 1; ctl.brake = 0;
       layer.guard(ctl, car.speed, VEHICLE.brakeDecel);
       car.step(ctl);
@@ -313,36 +314,38 @@ test('signalled junction from the map: no head seen, the car stops at the line; 
     return { car, layer, t };
   };
   // Perception never sees the head: the car stops with the bumper just before the line.
-  const blind = run(() => null);
+  const blind = run(() => []);
   const front = blind.car.x + FRONT;
   console.log(`  unseen head: stopped with the bumper ${(line - front).toFixed(2)} m before the line`);
   assert.ok(blind.car.speed < 0.05, `standing (${blind.car.speed.toFixed(2)} m/s)`);
   assert.ok(front < line && front > line - 1.5, `bumper at ${front.toFixed(2)} m`);
   assert.equal(blind.layer.out.cause, 'signal');
   // Standing there, a green head (seen from the line, as the wide camera does from 3 m) frees it.
-  blind.layer.check({ pose: blind.car, speed: 0, steer: 0, light: { cls: CLASS.green, distance: head - blind.car.x }, t: blind.t + 1, signal: line - blind.car.x });
+  blind.layer.check({ pose: blind.car, speed: 0, steer: 0, tracks: head(CLASS.green), t: blind.t + 1, signal: line - blind.car.x });
   assert.equal(blind.layer.out.cap, Infinity, 'green seen: free');
-  blind.layer.check({ pose: blind.car, speed: 0, steer: 0, light: null, t: blind.t + 1.5, signal: line - blind.car.x });
+  blind.layer.check({ pose: blind.car, speed: 0, steer: 0, t: blind.t + 1.5, signal: line - blind.car.x });
   assert.equal(blind.layer.out.cap, Infinity, 'and it stays free when the head drops out of view');
   // Seen green once at 25 m (and never again), the car keeps its speed through.
   let once = false;
   const green = run((car) => {
-    if (once || head - car.x > 25) return null;
+    if (once || line - car.x > 25) return [];
     once = true;
-    return { cls: CLASS.green, distance: head - car.x };
+    return head(CLASS.green);
   }, 4);
   console.log(`  seen green once at 25 m: through the line, ${green.car.x.toFixed(0)} m on after 4 s`);
   assert.ok(green.car.x + FRONT > line + 5, 'through the junction');
-  // A green head of another junction (far beyond this line) does not count for it.
-  const other = run((car) => ({ cls: CLASS.green, distance: line + 30 - car.x }));
-  assert.ok(other.car.speed < 0.05 && other.car.x + FRONT < line, 'a far head is not this line\'s');
+  // Green heads that are not this line's do not count: the next junction's, and a cross street's
+  // standing side-on at the left corner (the first browser runs read those).
+  const other = run(() => [{ cls: CLASS.green, px: line + 30, pz: 2.65 }, { cls: CLASS.green, px: line + 1, pz: -6 }]);
+  assert.ok(other.car.speed < 0.05 && other.car.x + FRONT < line, 'other heads are not this line\'s');
 });
 
 test('signalled junction: a red head after green takes the green back; two cycles unseen at the line, the person is let go', () => {
   const layer = new SafetyLayer(CAR), pose = { x: 0, z: 0, heading: 0 };
-  layer.check({ pose, speed: 8, steer: 0, light: { cls: CLASS.green, distance: 33.6 }, t: 0, signal: 30 });
+  const head = (cls) => [{ cls, px: 30, pz: 2.65 }];
+  layer.check({ pose, speed: 8, steer: 0, tracks: head(CLASS.green), t: 0, signal: 30 });
   assert.equal(layer.out.cause, null, 'green');
-  layer.check({ pose, speed: 8, steer: 0, light: { cls: CLASS.red, distance: 33.6 }, t: 1, signal: 30 });
+  layer.check({ pose, speed: 8, steer: 0, tracks: head(CLASS.red), light: { cls: CLASS.red, distance: 30 }, t: 1, signal: 30 });
   assert.ok(layer.out.cause === 'red' || layer.out.cause === 'signal', `red: held (${layer.out.cause})`);
   layer.check({ pose, speed: 8, steer: 0, light: null, t: 1 + SAFETY.redMemory + 1, signal: 30 });
   assert.equal(layer.out.cause, 'signal', 'red memory over: the line still holds it');
@@ -358,4 +361,17 @@ test('signalled junction: a red head after green takes the green back; two cycle
   const plain = new SafetyLayer(CAR);
   plain.check({ pose, speed: 8, steer: 0, signal: 10 });
   assert.equal(plain.out.cause, null);
+});
+
+test('signalled junction with the map\'s posts: a head counts only when its nearest post is this lane\'s', () => {
+  const posts = new Float64Array([30, 2.65, 33, 7, 37, -2.65, 27, -7]);   // ours first, then the cross streets' and the far side's
+  const at = (px, pz, cls = CLASS.green) => [{ cls, px, pz }];
+  const pose = { x: 0, z: 0, heading: 0 };
+  const layer = new SafetyLayer(CAR);
+  layer.check({ pose, speed: 10, steer: 0, tracks: at(32.4, 6.1), t: 0, signal: 30, signalHeads: posts });
+  assert.equal(layer.out.cause, 'signal', 'a green beside the cross street\'s post is not ours');
+  layer.check({ pose, speed: 10, steer: 0, tracks: at(31.2, 3.4), t: 0.1, signal: 30, signalHeads: posts });
+  assert.equal(layer.out.cause, null, 'ours, 1.4 m off its post');
+  layer.check({ pose, speed: 10, steer: 0, tracks: at(29.5, 2.4, CLASS.red), t: 0.2, signal: 30, signalHeads: posts });
+  assert.notEqual(layer.out.cap, Infinity, 'red at our post takes it back');
 });

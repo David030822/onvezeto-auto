@@ -61,8 +61,9 @@ already exists.
    Never by perception, the driving network or the safety layer at run time. This is enforced by
    module boundaries (see Layout) and a test. Navigation may know the street map, like a sat-nav,
    but passes on only the next turn, the posted speed limit where the car is (the limit added
-   by David's decision on 2026-12-13, M5.3) and the distance to the stop line of a signalled
-   junction ahead, never the light's colour (David's decision on 2026-12-14, M6.2).
+   by David's decision on 2026-12-13, M5.3) and, for a signalled junction ahead, the distance to
+   its stop line and where its signal posts stand, never the light's colour (David's decision on
+   2026-12-14, M6.2).
 2. **Measured numbers only.** When a change touches a network, the sensors or performance, report
    numbers from a test run in the pull request and, where `PLAN.md` quotes one, update it there.
 3. **The networks are ours.** No ML library, no pretrained weights from elsewhere. Runtime

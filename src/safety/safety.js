@@ -72,13 +72,18 @@ export const SAFETY = Object.freeze({
   // says where a junction has lights, never their colour, like the posted limit (CLAUDE.md rule 1).
   // Approaching such a stop line, the car may cross it only once perception has seen that
   // junction's head green; until then the cap plans a stop `signalGap` m before the line, as for a
-  // red head perception missed (the M4 exit run tracks 62% of the heads). A head counts for the
-  // line when it stands `signalNear`..`signalFar` m beyond it (the heads stand 3.3–3.9 m up).
+  // red head perception missed (the M4 exit run tracks 62% of the heads). The map also says where
+  // the junction's posts stand; a tracked head counts for the line when the post nearest to it is
+  // this lane's, within `signalMatch` m. The nearest head in front is not enough: the cross
+  // streets' heads stand as close, side-on, and the first browser runs drove on a green read from
+  // one of them while ours was red. Without post positions, a head within `signalAlong` m of the
+  // line and `signalRight` m to the right of the car counts (the post is on the right kerb).
   // After `signalGiveUp` s standing at the line without a sighting (two light cycles' worth of
   // green), perception is not going to see this head and the person is let go: logged, not silent.
   signalGap: 1,
-  signalNear: -1,
-  signalFar: 10,
+  signalMatch: 3,
+  signalAlong: 3,
+  signalRight: [0.5, 8],
   signalGiveUp: 50,
 });
 
@@ -161,12 +166,13 @@ export class SafetyLayer {
    *   brake     true when the layer wants full braking now
    * @param {{pose: {x: number, z: number, heading: number}, speed: number, steer: number,
    *          obstacles?: ObstacleGrid|null, tracks?: object[], light?: {cls: number, distance: number}|null,
-   *          t?: number|null, signal?: number}} s
+   *          t?: number|null, signal?: number, signalHeads?: Float64Array|null}} s
    *   steer is the commanded wheel angle in radians (positive to the right, as vehicle.js).
    *   signal is the sat-nav's distance (m, from the pose along the lane) to the stop line of a
-   *   signalled junction ahead, Infinity when there is none; it needs t.
+   *   signalled junction ahead, Infinity when there is none; it needs t. signalHeads are the
+   *   map's post positions at that junction, [x, z, ...] with this lane's first.
    */
-  check({ pose, speed, steer, obstacles = null, tracks = [], light = null, t = null, signal = Infinity }) {
+  check({ pose, speed, steer, obstacles = null, tracks = [], light = null, t = null, signal = Infinity, signalHeads = null }) {
     const o = this.o, out = this.out, v = Math.max(0, speed);
     if (t !== null) light = this._remember(light, pose, v, t);
     out.cap = Infinity; out.ttc = Infinity; out.distance = Infinity; out.cause = null; out.brake = false; out.need = 0;
@@ -249,7 +255,7 @@ export class SafetyLayer {
 
     // A signalled junction whose head has not been seen green: stop at its line. No full braking
     // for it (the light is unknown, not known red); the cap and the guard's proportional brake do it.
-    if (t !== null && this._unconfirmed(signal, light, pose, v, t)) {
+    if (t !== null && this._unconfirmed(signal, signalHeads, tracks, pose, v, t)) {
       const line = signal - this.front - o.signalGap;
       const cap = Math.sqrt(2 * o.decel * Math.max(0, line));
       if (cap < out.cap) { out.cap = cap; out.cause = 'signal'; out.distance = Math.max(0, line); out.need = this._needs(v, line); }
@@ -258,18 +264,27 @@ export class SafetyLayer {
   }
 
   /** Whether the signalled line `signal` m ahead must still be stopped at (no green seen for it). */
-  _unconfirmed(signal, light, pose, v, t) {
+  _unconfirmed(signal, heads, tracks, pose, v, t) {
     const o = this.o, g = this._sig;
     const line = signal - this.front - o.signalGap;
     if (!Number.isFinite(signal) || line < -0.5) { g.active = false; return false; }
-    const x = pose.x + Math.cos(pose.heading) * signal, z = pose.z + Math.sin(pose.heading) * signal;
+    const c = Math.cos(pose.heading), sn = Math.sin(pose.heading);
+    const x = pose.x + c * signal, z = pose.z + sn * signal;
     if (!g.active || Math.hypot(x - g.x, z - g.z) > 10) { g.active = true; g.green = false; g.since = -1; g.gaveUp = false; }
     g.x = x; g.z = z;
-    if (light && light.distance - signal > o.signalNear && light.distance - signal < o.signalFar) {
-      if (light.cls === CLASS.green) g.green = true;
-      // Amber only takes the green back while a comfortable stop still fits; else the car clears.
-      else if (light.cls === CLASS.red || (light.cls === CLASS.yellow && line > (v * v) / (2 * o.decel))) g.green = false;
+    // This junction's head among the tracks: green frees the line; red, or amber while a
+    // comfortable stop still fits, takes it back (red wins when both are tracked at once).
+    let green = false, stop = false;
+    for (const tr of tracks) {
+      if (tr.cls < CLASS.red) continue;
+      if (heads) { if (!this._ownHead(tr, heads)) continue; } else {
+        const dx = tr.px - pose.x, dz = tr.pz - pose.z, fwd = dx * c + dz * sn, right = -dx * sn + dz * c;
+        if (Math.abs(fwd - signal) > o.signalAlong || right < o.signalRight[0] || right > o.signalRight[1]) continue;
+      }
+      if (tr.cls === CLASS.green) green = true;
+      else if (tr.cls === CLASS.red || line > (v * v) / (2 * o.decel)) stop = true;
     }
+    if (stop) g.green = false; else if (green) g.green = true;
     if (g.green || g.gaveUp) return false;
     if (v < 0.3 && line < 1.5) {
       if (g.since < 0) g.since = t;
@@ -291,6 +306,14 @@ export class SafetyLayer {
     if (d < this.front - 0.5 || age > (v < 0.5 ? o.redHold : o.redMemory)) { r.active = false; return light; }
     this._light.cls = r.cls; this._light.distance = d;
     return this._light;
+  }
+
+  /** Whether a tracked head lies nearest the first post of `heads` ([x, z, ...]), within signalMatch m. */
+  _ownHead(tr, heads) {
+    const d0 = Math.hypot(tr.px - heads[0], tr.pz - heads[1]);
+    if (d0 > this.o.signalMatch) return false;
+    for (let k = 2; k < heads.length; k += 2) if (Math.hypot(tr.px - heads[k], tr.pz - heads[k + 1]) < d0) return false;
+    return true;
   }
 
   /** Forgets a remembered red light (the car was put somewhere else). */
