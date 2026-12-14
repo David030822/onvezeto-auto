@@ -366,6 +366,43 @@ async function laneChecks(page) {
   else console.log(`lane keeping: a 1.7° drift at 40 km/h went ${off.over} m over the line without the nudge; with it the wheel stayed ${-on.over} m inside (nudge at most ${on.maxNudge} of lock), and ${-kerb.over} m off the kerb; "${row}", ${on.observeMs} ms per image`);
 }
 
+// Reversing with the guardian (M6.7, #110): the selector to R (brake held, Cmd / Ctrl twice), then
+// the throttle held towards a car broken down 12 m behind. The rear camera's depth image stops the
+// car behind it; the rear view is on screen while in R.
+async function reverseChecks(page) {
+  const before = await page.evaluate(() => {
+    const a = window.__app, pick = a.stopCarBehind(12);
+    return { pick, driver: a.driver, collisions: a.events.counts.collision, manual: a.safety.manual, x: a.car.x, z: a.car.z };
+  });
+  if (before.driver !== 'manual' || !before.pick) { fail(`reverse: driver ${before.driver}, scene ${JSON.stringify(before.pick)}`); return; }
+  await page.keyboard.down('ArrowDown');
+  await page.waitForFunction(() => Math.abs(window.__app.car.speed) < 0.1, null, { timeout: 30000 }).catch(() => {});
+  await page.keyboard.press('Control');
+  await page.keyboard.press('Control');
+  await page.keyboard.up('ArrowDown');
+  const gear = await page.waitForFunction(() => window.__app.car.gear === 'R', null, { timeout: 10000 }).then(() => 'R', () => 'not R');
+  if (gear !== 'R') { fail('reverse: the selector did not go to R'); return; }
+  await page.keyboard.down('ArrowUp');
+  const stopped = await page.waitForFunction(([x, z, n]) => {
+    const a = window.__app, c = a.car;
+    return Math.hypot(c.x - x, c.z - z) > 2 && Math.abs(c.speed) < 0.05 && a.safety.manual > n;
+  }, [before.x, before.z, before.manual], { timeout: 180000 }).then(() => true, () => false);
+  await page.waitForTimeout(3000);                                  // the throttle still held
+  const after = await page.evaluate(() => ({ car: { ...window.__app.car }, collisions: window.__app.events.counts.collision,
+    last: window.__app.events.list.filter((e) => e.type === 'safety').slice(-1)[0], shown: !document.getElementById('rear-view').hidden,
+    rear: window.__app.sensors.rear, row: window.__app.guardLog().rows[0] }));
+  await page.keyboard.up('ArrowUp');
+  // Back to D for whatever runs next.
+  await page.keyboard.down('ArrowDown'); await page.keyboard.press('Shift'); await page.keyboard.press('Shift'); await page.keyboard.up('ArrowDown');
+  const p = before.pick, c = after.car;
+  const gap = Math.hypot(p.x - c.x, p.z - c.z) - 4.6;               // rear axle to rear axle less a car's length: bumper to bumper
+  if (!stopped) fail(`reverse: the car did not stop with an intervention (${JSON.stringify(after)})`);
+  else if (after.collisions !== before.collisions) fail(`reverse: ${after.collisions - before.collisions} collision(s)`);
+  else if (!(after.last && after.last.rear)) fail(`reverse: no rear safety event (${JSON.stringify(after.last)})`);
+  else if (!after.shown) fail('reverse: the rear view was not on screen in R');
+  else console.log(`reverse: full throttle in R towards a car 12 m behind, stopped about ${gap.toFixed(1)} m from it, "${after.row}", rear camera ${after.rear.frame} images (${after.rear.renderMs} ms render)`);
+}
+
 // The sensor rig (M4.1, #70): both cameras deliver images at up to 10 Hz each while the main view
 // keeps rendering, their depth matches rays cast into the scene, and the car's own body is not in
 // them. Software rendering manages a few frames per second, and the rig captures one camera per
@@ -451,6 +488,7 @@ try {
     await gamepadChecks(page);
     await guardianChecks(page);
     await laneChecks(page);
+    await reverseChecks(page);
     await page.close();
 
     // The plain page (M5.6, #95): no cache in a fresh browser, so it loads the weights compiled
