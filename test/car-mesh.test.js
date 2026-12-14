@@ -54,3 +54,22 @@ test('no brand names in the car source', async () => {
     assert.ok(!src.includes(name), `mentions ${name}`);
   }
 });
+
+test('lamps: brake and reversing lights at the tail, the indicator flashing on its own side', () => {
+  const car = make();
+  car.setLamps(true, false, -1, 0.1);
+  assert.equal(car.lamps.brake.visible, true);
+  assert.equal(car.lamps.reverse.visible, false);
+  assert.equal(car.lamps.left.visible, true);
+  assert.equal(car.lamps.right.visible, false);
+  car.setLamps(false, true, -1, 0.5);                  // the dark half of a flash (1.5 Hz)
+  assert.equal(car.lamps.left.visible, false);
+  assert.equal(car.lamps.reverse.visible, true);
+  car.setLamps(false, false, 1, 0);
+  assert.equal(car.lamps.right.visible, true);
+  // The left indicator is on the car's left (−z), the brake lights at the very back.
+  const bl = new THREE.Box3().setFromObject(car.lamps.left), bb = new THREE.Box3().setFromObject(car.lamps.brake);
+  assert.ok(bl.max.z < 0, 'left side');
+  assert.ok(bb.min.x < -CAR.rearOverhang, 'at the tail');
+  assert.ok(car.lamps.brake.material.type === 'MeshBasicMaterial', 'unlit');
+});
