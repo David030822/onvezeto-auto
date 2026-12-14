@@ -110,3 +110,24 @@ test('slow-GPU mode: below 10 frames/s the rig starts a capture at most every 2 
   assert.equal(rig.slow, false);
   assert.ok(calls.length >= 30, `${calls.length} captures after recovering`);
 });
+
+test('rear camera (M6.7): behind the rear axle, looking back and down; captured only when switched on', () => {
+  const { rig, calls } = fakeRig({ async: false, cameras: { wide: RIG.wide, narrow: RIG.narrow, rear: RIG.rear }, off: ['rear'] });
+  const fwd = new THREE.Vector3(), q = new THREE.Quaternion(), p = new THREE.Vector3();
+  for (const heading of [0, 1.2, -2.5]) {
+    rig.pose('rear', 4, 7, heading, p, q);
+    assert.ok(Math.abs(p.x - (4 - 0.8 * Math.cos(heading))) < 1e-9 && Math.abs(p.z - (7 - 0.8 * Math.sin(heading))) < 1e-9);
+    fwd.set(0, 0, -1).applyQuaternion(q);
+    const back = Math.atan2(-Math.sin(heading), -Math.cos(heading)), dir = Math.atan2(fwd.z, fwd.x);
+    assert.ok(Math.abs(Math.atan2(Math.sin(dir - back), Math.cos(dir - back))) < 1e-9, `looks back at heading ${heading}`);
+    assert.ok(Math.abs((Math.atan2(fwd.y, Math.hypot(fwd.x, fwd.z)) * 180) / Math.PI - RIG.rear.pitch) < 1e-9);
+  }
+  const car = { x: 0, z: 0, heading: 0 };
+  for (let i = 0; i <= 120; i++) rig.update(i / 60, car);
+  assert.equal(calls.filter((c) => c === 'rear').length, 0, 'off: never captured');
+  rig.enable('rear');
+  calls.length = 0;
+  for (let i = 121; i <= 720; i++) rig.update(i / 60, car);
+  const n = (k) => calls.filter((c) => c === k).length;
+  assert.ok(n('rear') >= 98 && n('rear') <= 102 && n('wide') >= 98 && n('wide') <= 102, `${n('wide')} wide, ${n('narrow')} narrow, ${n('rear')} rear in 10 s`);
+});

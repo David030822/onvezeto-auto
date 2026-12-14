@@ -32,7 +32,7 @@ import { PedestrianMesh } from './sim/pedestrian-mesh.js';
 import { EventLog } from './sim/events.js';
 import { CollisionMonitor } from './sim/collisions.js';
 import { buildSolidWorld } from './sim/solid.js';
-import { SensorRig } from './sensors/rig.js';
+import { SensorRig, RIG } from './sensors/rig.js';
 import { collectDataset, newDataset, packDataset, trainPerception, DATASET, TRAINING } from './train/perception.js';
 import { PerceptionRunner } from './perception/runner.js';
 import { perceptionNet } from './perception/net.js';
@@ -40,6 +40,7 @@ import perceptionWorkerCode from 'worker:./perception/worker.js';
 import { Tracker } from './perception/tracker.js';
 import { EgoGrid, GRID, CH } from './perception/grid.js';
 import { AiView } from './ui/ai-view.js';
+import { RearView } from './ui/rear-view.js';
 import { PerceptionScore } from './truth/score.js';
 import { sceneObjects } from './truth/objects.js';
 import { visibleObjects } from './truth/visible.js';
@@ -50,7 +51,7 @@ import { DrivingRunner } from './driving/runner.js';
 import drivingWorkerCode from 'worker:./driving/worker.js';
 import { splitByStretch, packDriving, mergeDemos, DRIVING_TRAINING, DAGGER } from './train/driving.js';
 import { SPEED_SCALE } from './driving/net.js';
-import { SafetyLayer, ObstacleGrid } from './safety/safety.js';
+import { SafetyLayer, ObstacleGrid, reversedCar, backwards, REVERSE } from './safety/safety.js';
 import { LaneKeep } from './safety/lane-keep.js';
 import { GuardLog, GUARD_LOG } from './ui/guard-log.js';
 import { Shadow, shadowText } from './driving/shadow.js';
@@ -363,6 +364,7 @@ state.placeCar = (x, z, heading) => {
   safetyReady = false;
   safety.forget();
   laneKeep.forget();
+  rearReady = false;
   if (state.viewMode === 'free') setView('chase');
   else if (state.viewMode === 'chase') chase.snap(vehicle);
 };
@@ -385,6 +387,24 @@ state.stopCarAhead = (gap = 30) => {
   }
   return null;
 };        // the car waits while you look around
+// The same broken-down car, with the ego car placed `gap` m ahead of it in its lane, facing the
+// same way: reversing by hand runs into it (the rear guardian's test, M6.7).
+state.stopCarBehind = (gap = 12) => {
+  if (!traffic) return null;
+  const p = { x: 0, z: 0, heading: 0 };
+  for (const a of traffic.agents) {
+    if (a.ego || a.broken || a.lane < 0) continue;
+    const lane = world.lanes.lanes[a.lane];
+    if (lane.kind !== 'road' || a.laneS + gap + 10 > lane.length || a.laneS < 3) continue;
+    if (traffic.agents.some((b) => b !== a && b.lane === a.lane && b.laneS > a.laneS - 8 && b.laneS < a.laneS + gap + 12)) continue;
+    traffic.breakDown(a.id);
+    a.vehicle.speed = 0;
+    pointAt(lane, a.laneS + gap, p);
+    state.placeCar(p.x, p.z, p.heading);
+    return { id: a.id, x: a.vehicle.x, z: a.vehicle.z, heading: a.vehicle.heading };
+  }
+  return null;
+};
 
 // The driving network at the wheel (M5.3, #92). Its latest answer (steering, target speed) holds
 // until the next grid's answer arrives; a PID turns the target speed into throttle and brake, as
@@ -435,15 +455,16 @@ function netControls() {
   return netCtl;
 }
 // The guardian (M6.1, #104): the same layer under the person's keys, checked every step against
-// the newest wide image and tracks, along the wheels' arc. Forward only; in R or rolling back it
-// stays out (its band is swept ahead of the car; the rear camera comes with M6.7).
+// the newest wide image and tracks, along the wheels' arc. In R or rolling back, the same layer
+// swept backwards through the rear camera's obstacles (M6.7, guardReverse).
 const guardedCtl = { steer: 0, throttle: 0, brake: 0, reverse: false };
 let guardLimit = Infinity, guardLimitAt = -Infinity, guardSignal = Infinity, guardHeads = null;
 const guardLanePoint = { x: 0, z: 0, heading: 0 };
 const GUARD_SIGNAL_RANGE = 80;                             // m of signalled stop line the sat-nav passes on
 const GUARD_BLIND_SPEED = 2;                               // m/s the throttle works up to before the first image
 function guardManual(ctl) {
-  if (!GUARDIAN_ON || ctl.reverse || vehicle.speed < -0.05) return ctl;
+  if (!GUARDIAN_ON) return ctl;
+  if (ctl.reverse || vehicle.speed < -0.05) return guardReverse(ctl);
   const steer = laneSteer(ctl.steer);
   if (!safetyReady) {
     // No image of the road ahead yet (just after the switch to manual, or after the car was put
@@ -556,6 +577,37 @@ state.driftTest = async ({ side = -1, speed = 11, drift = 0.03, seconds = 4.5, k
   const r2 = (v) => Math.round(v * 100) / 100;
   return { lane: lane.id, keep, over: r2(over), nudges: state.lane.nudges - nudges, maxNudge: r2(nudge), observeMs: state.lane.observeMs };
 };
+// Reversing (M6.7, #110): the rear camera runs while the selector is in R; its depth image gives a
+// second obstacle grid, and a second layer, built for the car seen from behind (the rear bumper
+// is its front, 0.6 m kept instead of 2 m), sweeps the band backwards along the wheels' arc. No
+// tracks and no lights behind: depth only, at reversing speed.
+const rearSafety = new SafetyLayer(reversedCar(CAR), REVERSE), rearGrid = new ObstacleGrid();
+const backPose = { x: 0, z: 0, heading: 0, speed: 0, steer: 0 };
+const GUARD_BLIND_REVERSE = 1;                             // m/s backwards before the first rear image
+let rearReady = false, rearView = null;
+state.rearSafety = rearSafety;
+function guardReverse(ctl) {
+  guardedCtl.steer = ctl.steer; guardedCtl.throttle = ctl.throttle; guardedCtl.brake = ctl.brake; guardedCtl.reverse = ctl.reverse;
+  if (!rearReady) {
+    if (vehicle.speed > -GUARD_BLIND_REVERSE || ctl.throttle === 0) return ctl;
+    guardedCtl.throttle = 0;
+    return guardedCtl;
+  }
+  backwards(vehicle, vehicle.speed, vehicle.steer, backPose);
+  const out = rearSafety.check({ pose: backPose, speed: backPose.speed, steer: backPose.steer, obstacles: rearGrid });
+  noteSafety(rearSafety.guard(guardedCtl, backPose.speed, VEHICLE.brakeDecel), out, true);
+  return guardedCtl;
+}
+/** Whether the rear camera should run: by hand, in R. */
+function rearWanted() { return state.driver === 'manual' && driveKeys.gear === 'R' && state.viewMode !== 'free'; }
+/** A new rear image: the obstacles behind, around the car as it is now (skipped if taken elsewhere). */
+function paintRear() {
+  const f = rig.frames.rear;
+  if (Math.hypot(f.x - vehicle.x, f.z - vehicle.z) > 5) return;
+  rearGrid.paintFrame(rig.cams.rear, backwards(vehicle, vehicle.speed, vehicle.steer, backPose));
+  rearReady = true;
+  state.safety.rearMs = +rearGrid.ms.toFixed(2);
+}
 /** Whether the safety layer watches the driver at the wheel now: the network, or a person (the guardian). */
 function safetyOn() { return state.driver === 'net' ? SAFETY_ON : state.driver === 'manual' && GUARDIAN_ON; }
 // Safety interventions, counted and logged once per episode: an episode starts when the layer
@@ -571,9 +623,11 @@ let safetyTracks = [], safetyReady = false, safetyQuiet = Infinity;
 state.safetyLayer = safety; state.safetyGrid = safetyGrid;
 state.safety = { on: SAFETY_ON, guardian: GUARDIAN_ON, limiter: GUARD_LIMITER, signals: GUARD_SIGNALS, limited: 0, signalGiveUps: 0, interventions: 0, manual: 0, steps: 0, brakeSteps: 0, causes: { obstacle: 0, car: 0, pedestrian: 0, red: 0, signal: 0, lane: 0 }, gridMs: 0 };
 let safetyActedAt = -Infinity;                             // sim time the layer last changed the controls (the HUD banner)
-function noteSafety(acted, out) {
+let safetyActedOut = safety.out;                           // the output that acted then (the forward or the rear layer's)
+function noteSafety(acted, out, rear = false) {
   if (!acted) { safetyQuiet += STEP; return; }
   safetyActedAt = simClock;
+  safetyActedOut = out;
   const st = state.safety;
   st.steps++;
   if (out.brake) st.brakeSteps++;
@@ -583,7 +637,7 @@ function noteSafety(acted, out) {
     if (out.cause) st.causes[out.cause]++;
     const r2 = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
     events.add('safety', simClock, ['ego'], vehicle.x, vehicle.z,
-      { driver: state.driver, cause: out.cause, ttc: r2(out.ttc), cap: r2(out.cap), distance: r2(out.distance), speed: r2(vehicle.speed), brake: out.brake });
+      { driver: state.driver, cause: out.cause, ttc: r2(out.ttc), cap: r2(out.cap), distance: r2(out.distance), speed: r2(Math.abs(vehicle.speed)), brake: out.brake, ...(rear ? { rear: true } : {}) });
   }
   safetyQuiet = 0;
 }
@@ -651,15 +705,19 @@ function loop(now) {
   }
   // The guardian's line over the view (M6.3) while the layer acts, and its log fading out.
   const laneNow = state.driver === 'manual' && simClock - laneActedAt < GUARD_LOG.holdNow && !(simClock - safetyActedAt < GUARD_LOG.holdNow);
-  guardLog.update(simClock, laneNow || (safetyOn() && simClock - safetyActedAt < GUARD_LOG.holdNow), laneNow ? LANE_OUT : safety.out, vehicle.speed);
+  guardLog.update(simClock, laneNow || (safetyOn() && simClock - safetyActedAt < GUARD_LOG.holdNow), laneNow ? LANE_OUT : safetyActedOut, Math.abs(vehicle.speed), !laneNow && safetyActedOut === rearSafety.out);
   if (state.viewMode === 'chase') chase.update(vehicle, dt);
   else if (state.viewMode === 'cockpit') cockpit.update(vehicle);
   else freecam.update(dt);
   renderer.render(scene, camera);
   mainCalls = renderer.info.render.calls; mainTriangles = renderer.info.render.triangles;   // before the sensor passes
   if (rig) {
+    // The rear camera only while reversing by hand (M6.7); its last image goes stale when it stops.
+    const wantRear = rearWanted();
+    if (wantRear !== rig.on.rear) { rig.enable('rear', wantRear); rearView.show(wantRear); if (!wantRear) rearReady = false; }
     const arrived = rig.update(now / 1000, vehicle);       // after the main view, so it is never late
-    if (arrived && runner) runner.submit(arrived, rig.cams[arrived], rig.frames[arrived]);
+    if (arrived === 'rear') { paintRear(); rearView.draw(); }
+    if (arrived && arrived !== 'rear' && runner) runner.submit(arrived, rig.cams[arrived], rig.frames[arrived]);
     // The top-down grid (M4.6) is rebuilt from each new wide image, around the car as it is now.
     if (arrived === 'wide') {
       grid.clear();
@@ -676,7 +734,7 @@ function loop(now) {
         if (driving.submit((buf) => driveInputs(buf, grid.data, runner ? confirmedNow : NO_TRACKS, vehicle))) state.driveLive.actions++;
       }
     }
-    if (arrived && state.aiPanel.open) {
+    if (arrived && arrived !== 'rear' && state.aiPanel.open) {
       aiView.drawCamera(arrived);
       if (arrived === 'wide') {
         aiView.drawGrid(grid.data);
@@ -871,7 +929,7 @@ function setAiPanel(open) {
   $('ai-panel').hidden = !open;
   // Show the latest images at once instead of an empty panel until the next capture arrives.
   if (open && rig) {
-    for (const name of rig.names) if (rig.frames[name].frame > 0) aiView.drawCamera(name);
+    for (const name of PERCEIVED) if (rig.frames[name].frame > 0) aiView.drawCamera(name);
     if (rig.frames.wide && rig.frames.wide.frame > 0) aiView.drawGrid(grid.data);
   }
   $('ai-note').textContent = (runner && runner.ready ? 'Keretek: a felismerő háló találatai. Felülnézet: út (szürke), festés (fehér), magasság (narancs), követett tárgyak (piros), az autó (kék).'
@@ -884,7 +942,7 @@ async function runTraining() {
   const views = QUICK ? DATASET.quickViews : DATASET.views;
   const epochs = QUICK ? TRAINING.quickEpochs : TRAINING.epochs;
   if (runner) runner.close();                              // retraining starts from fresh workers
-  runner = new PerceptionRunner(perceptionWorkerCode, rig.names);
+  runner = new PerceptionRunner(perceptionWorkerCode, PERCEIVED);
   runner.onError = (err) => { console.error(err); state.perception.error = String(err.message || err); };
   const net = perceptionNet(mulberry32(seed));
   const titles = { collect: 'Tanítóadatok gyűjtése', train: 'Neurális háló tanítása', mine: 'Nehéz esetek gyűjtése' };
@@ -915,7 +973,7 @@ async function runTraining() {
 /** Loads perception weights into the runner (made if there is none) and feeds the tracker from it. */
 async function attachPerception(weights) {
   if (!runner) {
-    runner = new PerceptionRunner(perceptionWorkerCode, rig.names);
+    runner = new PerceptionRunner(perceptionWorkerCode, PERCEIVED);
     runner.onError = (err) => { console.error(err); state.perception.error = String(err.message || err); };
   }
   runner.onDetections = (name, hits, lane) => {
@@ -1522,9 +1580,12 @@ async function runDataset() {
 // in turns at 10 Hz each with asynchronous read-back. They get the car's pose and nothing else.
 let rig = null;
 const sensorFrames = {};
+const PERCEIVED = ['wide', 'narrow'];                      // the cameras perception runs on (not the rear one)
 function placeSensors() {
   if (!SENSORS) return;
-  rig = new SensorRig(renderer, scene, { hide: [car.group], async: !SYNC_READ });
+  rig = new SensorRig(renderer, scene, { hide: [car.group], async: !SYNC_READ,
+    cameras: { wide: RIG.wide, narrow: RIG.narrow, rear: RIG.rear }, off: ['rear'] });
+  rearView = new RearView($('rear-view'), rig.cams.rear);
   state.sensors = { async: !SYNC_READ };
   for (const name of rig.names) {
     const c = rig.cams[name];

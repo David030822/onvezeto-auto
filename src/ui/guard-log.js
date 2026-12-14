@@ -16,6 +16,7 @@ const NOW = Object.freeze({
   car: 'Lassítok: autó előttünk',
   pedestrian: 'Lassítok: gyalogos előttünk',
   lane: 'Sávtartás: visszakormányzok a sávba',
+  rear: 'Tolatás: akadály mögöttünk',
   signal: 'Lámpás csomópont: még nem láttam zöldet',
 });
 
@@ -25,6 +26,7 @@ const HOLD = Object.freeze({
   obstacle: 'Állok: akadály az úton',
   car: 'Állok: autó előttünk',
   pedestrian: 'Állok: gyalogos előttünk',
+  rear: 'Állok: akadály mögöttünk',
   signal: 'Lámpás csomópont: zöldre várok',
 });
 
@@ -37,16 +39,17 @@ export function entryText(e) {
   const what = e.brake ? 'vészfék' : e.cause === 'red' ? 'megállás' : e.cause === 'lane' ? 'sávtartás' : 'lassítás';
   // A lane nudge (M6.4) names the lane's edge (a line or the kerb) and the distance left to it.
   const cause = e.cause === 'lane' ? (e.side < 0 ? 'bal sávszél' : 'jobb sávszél') : CAUSES[e.cause] || 'akadály';
-  const where = `${cause}${Number.isFinite(e.distance) ? ` ${e.distance.toFixed(1).replace('.', ',')} m` : ''}`;
+  const where = `${cause}${e.rear ? ' hátul' : ''}${Number.isFinite(e.distance) ? ` ${e.distance.toFixed(1).replace('.', ',')} m` : ''}`;
   const kmh = Number.isFinite(e.speed) ? ` · ${Math.round(e.speed * 3.6)} km/h` : '';
   return `${mm}:${ss} · ${who ? `${who} · ` : ''}${what} · ${where}${kmh}`;
 }
 
 /** Which banner line fits the layer's output now and the car's speed (m/s), or null when it is not acting. */
-export function nowText(acting, out, speed = Infinity) {
+export function nowText(acting, out, speed = Infinity, rear = false) {
   if (!acting) return null;
-  if (Math.abs(speed) < GUARD_LOG.standing) return HOLD[out.cause] || HOLD.obstacle;
+  if (Math.abs(speed) < GUARD_LOG.standing) return rear ? HOLD.rear : HOLD[out.cause] || HOLD.obstacle;
   if (out.brake) return NOW.brake;
+  if (rear) return NOW.rear;
   return NOW[out.cause] || NOW.obstacle;
 }
 
@@ -85,8 +88,8 @@ export class GuardLog {
   }
 
   /** Every frame: the banner while the layer acts, fading rows, and the panel hidden when idle. */
-  update(t, acting, out, speed) {
-    const text = nowText(acting, out, speed);
+  update(t, acting, out, speed, rear = false) {
+    const text = nowText(acting, out, speed, rear);
     if (text !== this.shownNow) {
       this.shownNow = text;
       this.nowEl.textContent = text || '';

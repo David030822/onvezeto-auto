@@ -169,6 +169,10 @@ car driving in full traffic, medians over 15 s:
 - The software GPU renders the city at 10 fps without the rig and 6 fps with it; at that rate the
   rig manages 3.5 Hz per camera. On the Mac, M1 measured a synchronous capture at 2.0 ms, so the
   two extra passes are expected to cost little there.
+- **Rear camera (M6.7, #110)**: 160 × 100, 110° across, above the tailgate, in the rig's turns only
+  while the selector is in R (three cameras then share the 10 Hz-each schedule). Render and
+  read-back: 0.8 ms on the software GPU (browser test, 2026-12-14); its obstacle grid 0.2 ms.
+  Frame rate while reversing on the Mac: to be measured.
 
 ### Perception dataset (M4.3, #72)
 
@@ -436,7 +440,14 @@ person steers towards the edge (6% of the lock or more), and a key's steer is la
 at any speed. Browser check (`__app.driftTest`, seed 2026): a 1.7° drift at 40 km/h with the
 hands off goes 0.8 m over the centre line without it; with it the wheel stays 0.53 m inside (one
 nudge, at most 2% of the lock), and 0.35 m off the kerb on the other side. The line fit costs
-0.2–0.4 ms per image in the cloud container.
+0.2–0.4 ms per image in the cloud container. M6.7 (#110): the rear camera (§4) and the guardian
+in reverse: a second obstacle grid from the rear depth image and a second safety layer for the car
+seen from behind (rear bumper as its front, 0.6 m kept instead of 2 m), swept backwards along the
+wheels' arc; depth only, no tracks or lights. Until the first rear image, reversing is held to
+1 m/s. The rear view is shown at the top of the screen, where a mirror would be, while in R. Node
+test: full throttle in reverse towards a wall stops 0.52 m from it (0.44 m with the wheels turned).
+Browser: full throttle in R towards a car broken down 12 m behind stops about 0.5 m from it, no
+collision ("01:17 · kézi · lassítás · akadály hátul 4,0 m · 15 km/h").
 
 **M7 — Polish.** WebXR cockpit mode, day and night, more classes (cyclists, signs),
 documentation, a hosted demo.

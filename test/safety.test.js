@@ -298,6 +298,39 @@ test('a red head seen only now and then still stops the car; green or passing th
   assert.equal(layer.out.cause, null);
 });
 
+test('reversing at full throttle towards a wall: the guardian behind stops the car short of it', async () => {
+  const { reversedCar, backwards, REVERSE } = await import('../src/safety/safety.js');
+  // The car faces +x and reverses towards −x; a wall across the path 10 m behind the rear axle.
+  const wallX = -10;
+  for (const steerKey of [0, 0.3]) {
+    const car = new Vehicle({ x: 0, z: 0, heading: 0, speed: 0 });
+    const layer = new SafetyLayer(reversedCar(CAR), REVERSE), grid = new ObstacleGrid(), back = { x: 0, z: 0, heading: 0, speed: 0, steer: 0 };
+    const ctl = { steer: steerKey, throttle: 1, brake: 0, reverse: true };
+    let acted = 0, minGap = Infinity;
+    for (let i = 0; i < 12 / STEP; i++) {
+      backwards(car, car.speed, car.steer, back);
+      if (i % 6 === 0) {
+        grid.clear(); grid.setPose(back);
+        for (let z = -6; z <= 6; z += 0.1) for (let x = wallX - 0.15; x <= wallX + 0.15; x += 0.1) grid.add(x, z, 3);
+        layer.check({ pose: back, speed: back.speed, steer: back.steer, obstacles: grid });
+      }
+      ctl.steer = steerKey; ctl.throttle = 1; ctl.brake = 0; ctl.reverse = true;
+      if (layer.guard(ctl, back.speed, VEHICLE.brakeDecel)) acted++;
+      car.step(ctl);
+      // The rear bumper's corners against the wall's face.
+      const c = Math.cos(car.heading), s = Math.sin(car.heading);
+      for (const side of [-1, 1]) {
+        const bx = car.x - CAR.rearOverhang * c - side * (CAR.width / 2) * s;
+        minGap = Math.min(minGap, bx - (wallX + 0.15));
+      }
+    }
+    console.log(`  reversing, steer ${steerKey}: stopped ${minGap.toFixed(2)} m from the wall, ${acted} guarded steps, speed ${car.speed.toFixed(2)} m/s`);
+    assert.ok(Math.abs(car.speed) < 0.05, 'standing');
+    assert.ok(minGap > 0.2 && minGap < 1.2, `${minGap.toFixed(2)} m from the wall`);
+    assert.ok(acted > 0);
+  }
+});
+
 test('signalled junction from the map: no head seen, the car stops at the line; seen green, it drives through', () => {
   const line = 45;                                      // the stop line from the sat-nav; the head stands beside it
   const head = (cls) => [{ cls, px: line, pz: 2.65, vx: 0, vz: 0 }];   // on the kerb, right of the lane

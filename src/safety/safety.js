@@ -425,3 +425,29 @@ export class SafetyLayer {
     return acted;
   }
 }
+
+/**
+ * Reversing (M6.7): the same layer, swept backwards. The car seen from behind is a car facing the
+ * other way whose "front" bumper is the rear one: rear axle to rear bumper is the overhang.
+ */
+export function reversedCar(car) {
+  // (Used with REVERSE's options: parking needs the car closer than the 2 m kept driving forward.)
+  return { length: car.length, width: car.width, wheelbase: car.wheelbase, rearOverhang: car.length - car.rearOverhang };
+}
+
+/**
+ * The pose, speed and steering a car reversing at (pose, speed < 0, steer) has when looked at
+ * facing backwards: heading turned half a circle, speed positive, and the steering mirrored (with
+ * the wheels turned right, a car rolling back turns the other way round: heading' rate =
+ * v·tan(δ)/L with v < 0 is −|v|·tan(δ)/L). Writes into `out`.
+ */
+export function backwards(pose, speed, steer, out) {
+  out.x = pose.x; out.z = pose.z;
+  out.heading = pose.heading + Math.PI;
+  out.speed = -speed;
+  out.steer = -steer;
+  return out;
+}
+
+/** The layer's options in reverse: walking pace, so it stops 0.6 m short instead of 2 m. */
+export const REVERSE = Object.freeze({ ...SAFETY, stopGap: 0.6 });

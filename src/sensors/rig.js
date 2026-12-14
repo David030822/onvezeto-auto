@@ -22,8 +22,9 @@ export function verticalFov(hfov, width, height) {
 }
 
 /**
- * Camera layout. Mounts are in the car's frame: `forward` from the rear axle along the heading,
- * `up` above the road, `pitch` in degrees (positive looks up).
+ * Camera layout. Mounts are in the car's frame: `forward` from the rear axle along the heading
+ * (negative: behind it), `up` above the road, `pitch` in degrees (positive looks up) and `yaw` in
+ * degrees from the heading (180 looks back; 0 when left out).
  *
  * - wide: the drone's camera (256 × 160, 60° vertical, about 86° horizontal) at the top of the
  *   windscreen, tipped down a little so the road from about 3 m ahead fills the lower half.
@@ -32,11 +33,15 @@ export function verticalFov(hfov, width, height) {
  *   0.3 / 30 × 96 / tan 12° = 4.5 px, against 1.4 px in the wide camera. Tilted up 5°: signal
  *   heads stand 3.3–3.9 m high beside the stop line, so it sees them from about 12 m out to well
  *   beyond 50 m. Closer than that, the wide camera has them at 4 px or more.
+ * - rear (M6.7): the reversing camera, above the tailgate, looking back and down: 110° across so
+ *   a car parked behind fills the image, the road from about 0.7 m behind the bumper. Captured
+ *   only while the selector is in R (main.js enables it); the guardian's obstacles when reversing.
  */
 export const RIG = Object.freeze({
   rate: 10,                              // captures per second, per camera
   wide: Object.freeze({ width: 256, height: 160, fov: 60, near: 0.3, far: 400, forward: 1.9, up: 1.7, pitch: -4 }),
   narrow: Object.freeze({ width: 192, height: 120, fov: verticalFov(24, 192, 120), near: 0.3, far: 400, forward: 1.9, up: 1.75, pitch: 5 }),
+  rear: Object.freeze({ width: 160, height: 100, fov: verticalFov(110, 160, 100), near: 0.2, far: 100, forward: -0.8, up: 1.05, pitch: -15, yaw: 180 }),
 });
 
 /**
@@ -52,11 +57,12 @@ export class SensorRig {
   /**
    * @param {THREE.WebGLRenderer} renderer
    * @param {THREE.Scene} scene
-   * @param {{rate?: number, async?: boolean, hide?: THREE.Object3D[], cameras?: object}} [options]
+   * @param {{rate?: number, async?: boolean, hide?: THREE.Object3D[], cameras?: object, off?: string[]}} [options]
    *   hide: objects that must not appear in the sensor images (the car's own body: the cameras
-   *   sit on it). async false reads back synchronously, as the drone did.
+   *   sit on it). async false reads back synchronously, as the drone did. off: cameras that start
+   *   switched off (enable() turns them on).
    */
-  constructor(renderer, scene, { rate = RIG.rate, async = true, hide = [], cameras = { wide: RIG.wide, narrow: RIG.narrow }, now = () => performance.now() } = {}) {
+  constructor(renderer, scene, { rate = RIG.rate, async = true, hide = [], cameras = { wide: RIG.wide, narrow: RIG.narrow }, off = [], now = () => performance.now() } = {}) {
     this.rate = rate;
     this.now = now;                   // wall clock in ms (injectable for tests)
     this.frameMs = 0;                 // smoothed wall time between update() calls
@@ -68,6 +74,8 @@ export class SensorRig {
     this.hide = hide;
     this._hidden = hide.map(() => true);
     this.names = Object.keys(cameras);
+    this.on = {};                     // which cameras the schedule captures
+    for (const name of this.names) this.on[name] = !off.includes(name);
     this.cams = {};
     this.mounts = {};
     for (const name of this.names) {
@@ -88,12 +96,15 @@ export class SensorRig {
     this._euler = new THREE.Euler(0, 0, 0, 'YXZ');
   }
 
+  /** Switches camera `name` in or out of the schedule (an image in flight still lands). */
+  enable(name, on = true) { this.on[name] = on; }
+
   /** The pose of camera `name` when the car stands at (x, z) with `heading`. */
   pose(name, x, z, heading, pos = this._pos, quat = this._quat) {
     const m = this.mounts[name];
     pos.set(x + Math.cos(heading) * m.forward, m.up, z + Math.sin(heading) * m.forward);
     // three.js yaw 0 looks along −z; heading 0 is +x (east), so yaw = −π/2 − heading.
-    this._euler.set(m.pitch * DEG, -Math.PI / 2 - heading, 0);
+    this._euler.set(m.pitch * DEG, -Math.PI / 2 - heading - (m.yaw || 0) * DEG, 0);
     quat.setFromEuler(this._euler);
     return pos;
   }
@@ -128,9 +139,14 @@ export class SensorRig {
     if (inFlight || t < this.due) return arrived;
     if (this.slow && now - this._lastStart < SLOW.intervalMs) return arrived;
     this._lastStart = now;
+    // The next camera that is switched on, each at `rate`.
+    let count = 0;
+    for (let i = 0; i < this.names.length; i++) if (this.on[this.names[i]]) count++;
+    if (!count) return arrived;
+    while (!this.on[this.names[this.next]]) this.next = (this.next + 1) % this.names.length;
     const name = this.names[this.next];
     const cam = this.cams[name];
-    this.due = Math.max(t, this.due + 1 / (this.rate * this.names.length));
+    this.due = Math.max(t, this.due + 1 / (this.rate * count));
     this.next = (this.next + 1) % this.names.length;
     const f = this.frames[name], p = f.pending;
     p.t = t; p.x = car.x; p.z = car.z; p.heading = car.heading;

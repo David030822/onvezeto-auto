@@ -8,7 +8,7 @@ export const CLASS_COLORS = ['#9aa4ad', '#4fc3f7', '#ffb74d', '#ff5252', '#ffd74
 
 // Linear render-target values to display (CLAUDE.md: the network sees linear values; gamma is
 // for the eye only).
-const GAMMA = new Uint8Array(256).map((_, i) => Math.round(255 * Math.pow(i / 255, 1 / 2.2)));
+export const GAMMA = new Uint8Array(256).map((_, i) => Math.round(255 * Math.pow(i / 255, 1 / 2.2)));
 
 export class AiView {
   /**
