@@ -201,11 +201,39 @@ export class Pedestrians {
     return true;
   }
 
+  /**
+   * A careless walker for the guardian's tests (M6.2): person `id` walks straight from (x0, z0) to
+   * (x1, z1) at their own pace, across the road and whatever is on it, then stands there until
+   * release(). Nobody does this on their own.
+   */
+  jaywalk(id, x0, z0, x1, z1) {
+    const p = this.people[id];
+    p.script = { x0, z0, dx: x1 - x0, dz: z1 - z0, length: Math.hypot(x1 - x0, z1 - z0), along: 0 };
+    p.x = x0; p.z = z0; p.heading = Math.atan2(z1 - z0, x1 - x0);
+    p.onZebra = false; p.crossing = false;
+    return p;
+  }
+
+  /** Back onto the walkways where the person was before jaywalk(). */
+  release(id) {
+    const p = this.people[id];
+    if (!p.script) return;
+    p.script = null;
+    this.place(p);
+  }
+
   /** One fixed step at time t. `cars` is every car's object record (moving and ego). */
   step(t, cars = [], dt = STEP) {
     for (const p of this.people) {
       let ds = p.speed * dt;
       p.moving = 0;
+      if (p.script) {
+        const sc = p.script, go = Math.min(ds, sc.length - sc.along);
+        sc.along += go; p.moving = go;
+        const f = sc.length > 0 ? sc.along / sc.length : 1;
+        p.x = sc.x0 + sc.dx * f; p.z = sc.z0 + sc.dz * f;
+        ds = 0;
+      }
       while (ds > 0) {
         const E = this.net.edges[p.edge];
         const left = E.length - p.along;
@@ -221,14 +249,14 @@ export class Pedestrians {
         p.path.shift();
         p.from = p.to; p.to = N.a === p.from ? N.b : N.a; p.edge = next; p.along = 0;
       }
-      this.place(p);
+      if (!p.script) this.place(p);
       // The legs follow the distance walked, so the feet never slide (walk.js).
       p.phase = (p.phase + phaseStep(p.moving, p.step * p.scale)) % 1;
       gait(p.phase, p.moving > 0 ? p.step * p.scale : 0.001, p.scale, p.pose);
       p.waiting = p.moving > 0 ? 0 : p.waiting + dt;
       const r = p.record;
       r.x = p.x; r.z = p.z; r.heading = p.heading; r.rot = -p.heading; r.speed = p.moving / dt;
-      r.y = p.onZebra ? 0 : DIMS.kerb;
+      r.y = p.onZebra || p.script ? 0 : DIMS.kerb;
     }
   }
 }

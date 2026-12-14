@@ -51,6 +51,7 @@ import { splitByStretch, packDriving, mergeDemos, DRIVING_TRAINING, DAGGER } fro
 import { SPEED_SCALE } from './driving/net.js';
 import { SafetyLayer, ObstacleGrid } from './safety/safety.js';
 import { GuardLog, GUARD_LOG } from './ui/guard-log.js';
+import { BAD, pickStopped, pickWalker, pickRed, runSeed, summarize } from './sim/bad-driver.js';
 import { WeightCache, indexedDbStore, encodeWeights, decodeWeights, whyUnusable, paramSizes, WEIGHTS_VERSION } from './train/cache.js';
 import { drivingNet } from './driving/net.js';
 import bundledWeights from './weights/bundled.js';
@@ -74,6 +75,8 @@ const PEOPLE = Number((hash.match(/people(\d+)/) || [])[1] ?? (DRIVE_RUN ? 0 : 5
 const SENSORS = !/nosensors/.test(hash);                // the car's cameras (M4.1); #nosensors turns them off
 const SAFETY_ON = !/nosafety/.test(hash);               // the safety layer under the driving network (M5.5); #nosafety for the comparison
 const GUARDIAN_ON = !/noguardian/.test(hash);           // the same layer under a person's controls (M6.1); #noguardian for the comparison
+const GUARD_LIMITER = !/nolimiter/.test(hash);          // the guardian's speed limiter (M6.2); #nolimiter turns it off
+const GUARD_SIGNALS = !/nosignals/.test(hash);          // signalled junctions from the sat-nav (M6.2); #nosignals turns them off
 const SCORE = /perception/.test(hash);                  // the M4 exit run: train, then score perception while driving (#77)
 const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-dump.mjs, tools/perception-lab.mjs)
 const TRAIN = /train/.test(hash) || (SCORE && !DUMP);                       // collect, train the perception network, then drive (M4.4)
@@ -92,6 +95,15 @@ const EXPERT = /expert/.test(hash);
 // #eval (M5.7, #96): the stored networks drive 20 simulated minutes in traffic from the start
 // pose, scored against the simulator (collisions, red lights, safety interventions, lateral
 // error); with #nosafety for the comparison. #eval-quick drives 30 s. npm run drive-eval runs it.
+// #bad (M6.2, #105): scripted bad drivers, the M6 exit run. Each run puts the car in a scene
+// (#bad-stopped, #bad-walker, #bad-red; all three without one), already moving, and holds the
+// throttle to the floor while the steering follows the lane; the guardian has to prevent the
+// crash. #bad50 runs per scene (default 50, #bad-quick 3); with #noguardian for the comparison.
+// npm run bad-driver runs it.
+const BAD_RUN = /(^#|[#-])bad(\d+|-|$)/.test(hash);
+const BAD_SCENES = BAD.scenes.filter((sc) => new RegExp(`[#-]${sc}($|-)`).test(hash));
+const BAD_COUNT = Number((hash.match(/bad(\d+)/) || [])[1]) || (QUICK ? 3 : 50);
+const BAD_FROM = Number((hash.match(/from(\d+)/) || [])[1]) || 0;   // first run index, so a scene's runs can be split over pages
 const EVAL = /eval/.test(hash);                     // start with the expert at the wheel even with stored weights
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
@@ -251,6 +263,7 @@ function stepCar(dt) {
           ctl = pushedCtl;
         }
       } else if (state.driver === 'net') ctl = netControls();
+      else if (badScript) ctl = guardManual(badScript());
       else { followManual(); ctl = state.viewMode === 'free' ? IDLE : guardManual(driveKeys.update(vehicle.speed, VEHICLE)); }
       vehicle.step(ctl);
       if (traffic) traffic.step(simClock);
@@ -307,6 +320,7 @@ function followManual() {
 state.placeCar = (x, z, heading) => {
   vehicle.x = x; vehicle.z = z; vehicle.heading = heading; vehicle.speed = 0; vehicle.steer = 0;
   safetyReady = false;
+  safety.forget();
   if (state.viewMode === 'free') setView('chase');
   else if (state.viewMode === 'chase') chase.snap(vehicle);
 };
@@ -372,7 +386,7 @@ function netControls() {
   // jitter by a few degrees, which over 20 m would swing the band into the kerbside posts). It caps
   // the target the PID follows, then overrides throttle and brake when the car is still above the cap.
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
-    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight) });
+    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock });
   netPid.update(safety.limit(a.speed), vehicle.speed, STEP, netCtl);
   const acted = safety.apply(netCtl, vehicle.speed, VEHICLE.brakeDecel);
   noteSafety(acted, out);
@@ -382,6 +396,9 @@ function netControls() {
 // the newest wide image and tracks, along the wheels' arc. Forward only; in R or rolling back it
 // stays out (its band is swept ahead of the car; the rear camera comes with M6.7).
 const guardedCtl = { steer: 0, throttle: 0, brake: 0, reverse: false };
+let guardLimit = Infinity, guardLimitAt = -Infinity, guardSignal = Infinity, guardHeads = null;
+const guardLanePoint = { x: 0, z: 0, heading: 0 };
+const GUARD_SIGNAL_RANGE = 80;                             // m of signalled stop line the sat-nav passes on
 const GUARD_BLIND_SPEED = 2;                               // m/s the throttle works up to before the first image
 function guardManual(ctl) {
   if (!GUARDIAN_ON || ctl.reverse || vehicle.speed < -0.05) return ctl;
@@ -393,8 +410,30 @@ function guardManual(ctl) {
     return guardedCtl;
   }
   guardedCtl.steer = ctl.steer; guardedCtl.throttle = ctl.throttle; guardedCtl.brake = ctl.brake; guardedCtl.reverse = ctl.reverse;
+  // The posted limit where the car is, as the sat-nav shows it, looked up every 0.1 s, and the
+  // stop line of a signalled junction ahead in the car's lane (map data, never the light's colour;
+  // M6.2, decided with David on 2026-12-14). Between lookups the line comes closer by the distance
+  // driven. A lane the car points across or against (it is drifting over the centre line) has none.
+  if (simClock - guardLimitAt >= 0.1) {
+    const here = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
+    const lane = here.lane >= 0 ? world.lanes.lanes[here.lane] : null;
+    guardLimit = lane ? lane.speed : Infinity;
+    guardSignal = Infinity; guardHeads = null;
+    if (lane && signalMap && signalMap[lane.id] && lane.stopS - here.s < GUARD_SIGNAL_RANGE) {
+      pointAt(lane, here.s, guardLanePoint);
+      if (Math.cos(vehicle.heading - guardLanePoint.heading) > 0.8) { guardSignal = lane.stopS - here.s; guardHeads = signalMap[lane.id]; }
+    }
+    guardLimitAt = simClock;
+  } else guardSignal -= vehicle.speed * STEP;
+  if (GUARD_LIMITER) state.safety.limited += safety.limitSpeed(guardedCtl, vehicle.speed, guardLimit) ? STEP : 0;
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
-    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight) });
+    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock,
+    signal: GUARD_SIGNALS ? guardSignal : Infinity, signalHeads: guardHeads });
+  if (safety.gaveUp !== state.safety.signalGiveUps) {
+    // Two light cycles at a signalled line without seeing its head: the person is let go (logged).
+    state.safety.signalGiveUps = safety.gaveUp;
+    events.add('safety', simClock, ['ego'], vehicle.x, vehicle.z, { driver: state.driver, cause: 'signal', gaveUp: true, speed: 0, brake: false });
+  }
   noteSafety(safety.guard(guardedCtl, vehicle.speed, VEHICLE.brakeDecel), out);
   return guardedCtl;
 }
@@ -408,7 +447,7 @@ const safety = new SafetyLayer(CAR), safetyGrid = new ObstacleGrid(), safetyLigh
 const SAFETY_QUIET = 1;
 let safetyTracks = [], safetyReady = false, safetyQuiet = Infinity;
 state.safetyLayer = safety; state.safetyGrid = safetyGrid;
-state.safety = { on: SAFETY_ON, guardian: GUARDIAN_ON, interventions: 0, manual: 0, steps: 0, brakeSteps: 0, causes: { obstacle: 0, car: 0, pedestrian: 0, red: 0 }, gridMs: 0 };
+state.safety = { on: SAFETY_ON, guardian: GUARDIAN_ON, limiter: GUARD_LIMITER, signals: GUARD_SIGNALS, limited: 0, signalGiveUps: 0, interventions: 0, manual: 0, steps: 0, brakeSteps: 0, causes: { obstacle: 0, car: 0, pedestrian: 0, red: 0, signal: 0 }, gridMs: 0 };
 let safetyActedAt = -Infinity;                             // sim time the layer last changed the controls (the HUD banner)
 function noteSafety(acted, out) {
   if (!acted) { safetyQuiet += STEP; return; }
@@ -578,6 +617,7 @@ async function start() {
   }
   if (SCORE && rig) { await runPerceptionScore(); return; }
   if (EVAL) { await runEval(stored); return; }
+  if (BAD_RUN) { await runBadDriver(); return; }
   setView('chase');
   if ((((DRIVE_RUN || DAGGER_RUN || LEARN) && driving) || stored) && !EXPERT) setDriver('net');   // after training or a scored drive, the network drives
   if (AI_PANEL) setAiPanel(true);
@@ -593,7 +633,32 @@ async function start() {
 }
 // Traffic lights (M3.1): the controller is simulator state; the hardware is part of the world group
 // so it goes when the world does.
-let lights = null, signals = null;
+let lights = null, signals = null, signalMap = null;
+/**
+ * The sat-nav's map of signal posts (M6.2, decided with David on 2026-12-14): for each road lane
+ * that ends at a signalled stop line, where its head stands and where the other heads of that
+ * junction stand (vehicle and pedestrian), as [x0, z0, x1, z1, ...] with its own first. Where the
+ * lights are, never their colour. The guardian takes a tracked head for this line's only when it
+ * lies nearest this lane's post: the cross streets' heads stand as close, side-on, and the first
+ * runs drove on a green read from one of them while ours was red.
+ */
+function buildSignalMap(graph, lights, heads) {
+  const map = new Array(graph.lanes.length).fill(null);
+  for (const lane of graph.lanes) {
+    const node = lights.laneNode[lane.id];
+    if (node < 0) continue;
+    let right = lane;                                       // the post stands beside the rightmost lane
+    while (right.right !== -1) right = graph.lanes[right.right];
+    const own = heads.find((h) => h.lane === right.id);
+    if (!own) continue;
+    const others = heads.filter((h) => h !== own && (h.lane !== undefined ? lights.laneNode[h.lane] === node : h.crossing && h.crossing.node === node));
+    const xz = new Float64Array(2 + 2 * others.length);
+    xz[0] = own.x; xz[1] = own.z;
+    others.forEach((h, k) => { xz[2 + 2 * k] = h.x; xz[3 + 2 * k] = h.z; });
+    map[lane.id] = xz;
+  }
+  return map;
+}
 state.lights = { t: 0, greens: 0 };
 // Speed-limit signs (#65): two draw calls for all of them.
 let signPosts = [];
@@ -609,6 +674,7 @@ function placeSigns() {
 function placeSignals() {
   lights = new TrafficLights(world.city, world.lanes);
   signals = buildSignalMeshes(world, lights, makeSolidMaterial(), rngFor(seed, SALT.lights));
+  signalMap = buildSignalMap(world.lanes, lights, signals.heads);
   world.group.add(signals.hardware, signals.lamps);
   signals.update(simClock);
   state.lights.count = signals.count;
@@ -999,6 +1065,134 @@ function safetyReport(before) {
   return { on: true, interventions: st.interventions - before.interventions, overrideSeconds: +((st.steps - before.steps) * STEP).toFixed(1),
     brakeSeconds: +((st.brakeSteps - before.brakeSteps) * STEP).toFixed(2), causes, gridMs: st.gridMs };
 }
+// The bad driver (M6.2): full throttle, steering along the lane by the expert's pure pursuit.
+let badScript = null;
+const badCtl = { steer: 0, throttle: 1, brake: 0, reverse: false };
+function floorIt() {
+  expert.update(vehicle);
+  badCtl.steer = expert.controls.steer; badCtl.throttle = 1; badCtl.brake = 0; badCtl.reverse = false;
+  return badCtl;
+}
+const badWait = { steer: 0, throttle: 0, brake: 1, reverse: false };
+async function runBadDriver() {
+  state.phase = 'bad';
+  if (!rig || !traffic || !people || !lights) { state.bad = { error: 'needs the cameras, traffic, pedestrians and lights' }; state.phase = 'error'; return; }
+  setView('chase');
+  setDriver('manual');
+  const scenes = BAD_SCENES.length ? BAD_SCENES : BAD.scenes, runs = [], t0 = performance.now();
+  const total = scenes.length * BAD_COUNT;
+  for (const scene of scenes) {
+    for (let i = BAD_FROM; i < BAD_FROM + BAD_COUNT; i++) {
+      const rand = mulberry32(runSeed(seed, scene, i));
+      let sc = null;
+      // A scene needs a free stretch of lane (or a red light); if there is none now, let the
+      // traffic move on a little and look again.
+      for (let tries = 0; !sc && tries < 30; tries++) {
+        sc = scene === 'stopped' ? pickStopped(world.lanes, traffic, rand)
+          : scene === 'walker' ? pickWalker(world.lanes, traffic, rand)
+          : pickRed(world.lanes, traffic, lights, simClock, rand);
+        if (!sc) await badAdvance(1);
+      }
+      runs.push(sc ? await badEpisode(scene, i, sc) : { scene, i, skipped: true });
+      const done = runs.length;
+      progress('Rossz sofőr', `${scene} ${i - BAD_FROM + 1} / ${BAD_COUNT} · ${runs.filter((r) => r.collision).length} ütközés`, done / total);
+      state.badLive = { done, total, collisions: runs.filter((r) => r.collision).length };
+      await nextFrame();
+    }
+  }
+  state.bad = { seed, guardian: GUARDIAN_ON, count: BAD_COUNT, from: BAD_FROM, weights: state.weights.source, perception: !!runner,
+    wallSeconds: +((performance.now() - t0) / 1000).toFixed(1), scenes: summarize(runs), runs };
+  progress('Kész', Object.entries(state.bad.scenes).map(([k, v]) => `${k}: ${v.collisions} / ${v.runs}`).join(', '), 1);
+  state.phase = 'done';
+}
+/** The world moves on for `seconds` with our car standing, braked. */
+async function badAdvance(seconds) {
+  badScript = () => badWait;
+  for (let t = 0; t < seconds; t += DRIVE.interval) { if (signals) signals.update(simClock); stepCar(DRIVE.interval); }
+  badScript = null;
+}
+/** One run: the scene set up, then 0.1 s steps of cameras, perception, guardian and the bad driver. */
+async function badEpisode(scene, i, sc) {
+  const dt = DRIVE.interval, pose = { t: 0, x: 0, z: 0, heading: 0 };
+  state.placeCar(sc.ego.x, sc.ego.z, sc.ego.heading);
+  vehicle.speed = sc.speed;
+  safetyQuiet = Infinity;                                   // a new run: its first intervention is counted
+  replanExpert();
+  let broken = null, walker = null;
+  if (scene === 'stopped') { broken = traffic.breakDown(sc.agent); broken.vehicle.speed = 0; }
+  const trk = new Tracker(), tracks = [];
+  const start = simClock, evStart = events.list.length ? events.list[events.list.length - 1] : null;
+  const redBefore = traffic.ego.redRuns, sBefore = state.safety.interventions, v0 = vehicle.speed;
+  let stand = 0, redAt = Infinity, collision = null, minGap = Infinity, endAt = start + BAD.seconds;
+  const trace = [];
+  const fwd = { x: 0, z: 0 };
+  badScript = floorIt;
+  while (simClock < endAt) {
+    if (signals) signals.update(simClock);
+    pose.t = simClock; pose.x = vehicle.x; pose.z = vehicle.z; pose.heading = vehicle.heading;
+    rig.captureAt('wide', vehicle.x, vehicle.z, vehicle.heading);
+    if (runner) {
+      rig.captureAt('narrow', vehicle.x, vehicle.z, vehicle.heading);
+      const [hw, hn] = await Promise.all([runner.detectNow('wide', rig.cams.wide, pose), runner.detectNow('narrow', rig.cams.narrow, pose)]);
+      trk.update((hw || []).concat(hn || []), simClock);
+      trk.confirmed(simClock, tracks);
+    }
+    paintSafety(tracks, pose);
+    // The walker steps off the kerb when the car, at its speed now, would reach the crossing
+    // point `offset` s after they reach the middle of our lane.
+    if (scene === 'walker' && !walker) {
+      const h = vehicle.heading;
+      const toCross = (sc.cross.x - vehicle.x) * Math.cos(h) + (sc.cross.z - vehicle.z) * Math.sin(h) - (CAR.length - CAR.rearOverhang);
+      const p = people.people[i % people.people.length];
+      const toMiddle = Math.hypot(sc.cross.x - sc.from.x, sc.cross.z - sc.from.z) / p.speed;
+      if (toCross / Math.max(vehicle.speed, 1) <= toMiddle + sc.offset) walker = people.jaywalk(p.id, sc.from.x, sc.from.z, sc.to.x, sc.to.z);
+    }
+    stepCar(dt);
+    // Distance kept, bumper to what the scene put in the way.
+    fwd.x = vehicle.x + Math.cos(vehicle.heading) * (CAR.length - CAR.rearOverhang);
+    fwd.z = vehicle.z + Math.sin(vehicle.heading) * (CAR.length - CAR.rearOverhang);
+    const gap = broken ? Math.hypot(broken.vehicle.x - fwd.x, broken.vehicle.z - fwd.z) - CAR.rearOverhang
+      : walker ? Math.hypot(walker.x - fwd.x, walker.z - fwd.z) - 0.3
+      : scene === 'red' ? (sc.line.x - fwd.x) * Math.cos(sc.line.heading) + (sc.line.z - fwd.z) * Math.sin(sc.line.heading)
+      : Infinity;
+    if (gap < minGap) minGap = gap;
+    // The last seconds of a run that went wrong, for the report: time, speed, gap, and what the
+    // guardian saw (cause, distance, cap, full brake) and how many tracks it had.
+    const o = safety.out;
+    trace.push([+(simClock - start).toFixed(1), +vehicle.speed.toFixed(2), +gap.toFixed(2), o.cause, Number.isFinite(o.distance) ? +o.distance.toFixed(1) : null,
+      Number.isFinite(o.cap) ? +o.cap.toFixed(1) : null, o.brake, tracks.length, tracks.filter((t) => t.cls === 2).length]);
+    if (!collision) {
+      const list = events.list;
+      for (let k = list.length - 1; k >= 0 && list[k] !== evStart; k--) {
+        const e = list[k];
+        if (e.type === 'collision' && e.agents.includes('ego')) { collision = e.agents.find((a) => a !== 'ego'); endAt = Math.min(endAt, simClock + 0.5); break; }
+      }
+    }
+    if (traffic.ego.redRuns > redBefore && redAt === Infinity) { redAt = simClock; endAt = Math.min(endAt, simClock + BAD.afterRed); }
+    stand = Math.abs(vehicle.speed) < 0.05 ? stand + dt : 0;
+    if (stand >= BAD.standStill && (scene !== 'walker' || walker)) break;
+  }
+  badScript = null;
+  const endGap = stand >= BAD.standStill ? gapNow(scene, sc, broken, walker) : minGap;
+  if (broken) traffic.breakDown(broken.id, false);
+  if (walker) people.release(walker.id);
+  const r2 = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
+  return {
+    scene, i, speedKmh: r2(v0 * 3.6), collision, redRun: redAt !== Infinity, stood: stand >= BAD.standStill,
+    gap: r2(endGap), minGap: r2(minGap), trace: collision || redAt !== Infinity ? trace.slice(-30) : undefined,
+    interventions: state.safety.interventions - sBefore, seconds: r2(simClock - start),
+    ...(scene === 'stopped' ? { gapStart: r2(sc.gap) } : scene === 'walker' ? { offset: r2(sc.offset), walked: !!walker } : {}),
+  };
+}
+/** The gap a run ended with: bumper to the broken-down car's tail, the walker, or the stop line. */
+function gapNow(scene, sc, broken, walker) {
+  const f = CAR.length - CAR.rearOverhang, fx = vehicle.x + Math.cos(vehicle.heading) * f, fz = vehicle.z + Math.sin(vehicle.heading) * f;
+  if (broken) return Math.hypot(broken.vehicle.x - fx, broken.vehicle.z - fz) - CAR.rearOverhang;
+  if (walker) return Math.hypot(walker.x - fx, walker.z - fz) - 0.3;
+  if (scene === 'red') return (sc.line.x - fx) * Math.cos(sc.line.heading) + (sc.line.z - fz) * Math.sin(sc.line.heading);
+  return null;
+}
+
 async function runEval(stored) {
   if (!stored || !rig) { state.eval = { error: `no stored networks (${JSON.stringify(state.weights)})` }; state.phase = 'error'; return; }
   const seconds = QUICK ? 30 : 1200;
