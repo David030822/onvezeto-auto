@@ -905,8 +905,14 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
     if ((steps & 7) === 0) lat.push(e);
   };
   const t0 = performance.now();
+  let lampUpdates = 0;
   while (simClock - startClock < seconds && !(rec && rec.full)) {
     pose.t = simClock; pose.x = vehicle.x; pose.z = vehicle.z; pose.heading = vehicle.heading;
+    // The lamps show the lights' state now. The frame loop, which otherwise sets them, does not
+    // run during a scored drive: without this the cameras saw the lamps as they were when the
+    // drive began, for the whole drive (found in the M6 work; scores and DAgger rounds before
+    // that were taken with frozen lamps).
+    if (signals) { signals.update(simClock); lampUpdates++; }
     rig.captureAt('wide', vehicle.x, vehicle.z, vehicle.heading);
     if (runner) {
       rig.captureAt('narrow', vehicle.x, vehicle.z, vehicle.heading);
@@ -954,7 +960,7 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
     seconds, wallSeconds: +((performance.now() - t0) / 1000).toFixed(1), km: +km.toFixed(3),
     meanSpeedKmh: +((km * 3600) / seconds).toFixed(1),
     lateral: { mean: +(latSum / Math.max(1, steps)).toFixed(3), p95: +(lat[Math.floor(0.95 * (lat.length - 1))] || 0).toFixed(3), max: +latMax.toFixed(3), over1m: +(latOver / Math.max(1, steps)).toFixed(4) },
-    rescues: state.driveLive.rescues,
+    rescues: state.driveLive.rescues, lampUpdates,
     kmPerRescue: state.driveLive.rescues ? +(km / state.driveLive.rescues).toFixed(3) : null,
     junctions, answers, steerMaeVsExpert: +(steerErr / Math.max(1, answers)).toFixed(4), speedMaeVsExpert: +(speedErr / Math.max(1, answers)).toFixed(3),
     actMs: +(ms / Math.max(1, answers)).toFixed(2), collisions: events.counts.collision - crashesBefore,
