@@ -8,13 +8,14 @@
 // strings, so the frame loop allocates nothing.
 
 /** Hungarian names of the layer's causes (safety.js out.cause). */
-export const CAUSES = Object.freeze({ obstacle: 'akadály', car: 'autó', pedestrian: 'gyalogos', red: 'piros lámpa' });
+export const CAUSES = Object.freeze({ obstacle: 'akadály', car: 'autó', pedestrian: 'gyalogos', red: 'piros lámpa', signal: 'lámpás csomópont' });
 const NOW = Object.freeze({
   brake: 'Vészfékezés',
   red: 'Piros lámpa: megállítom az autót',
   obstacle: 'Lassítok: akadály az úton',
   car: 'Lassítok: autó előttünk',
   pedestrian: 'Lassítok: gyalogos előttünk',
+  signal: 'Lámpás csomópont: még nem láttam zöldet',
 });
 
 // Standing, held by the guardian while the throttle is down.
@@ -23,6 +24,7 @@ const HOLD = Object.freeze({
   obstacle: 'Állok: akadály az úton',
   car: 'Állok: autó előttünk',
   pedestrian: 'Állok: gyalogos előttünk',
+  signal: 'Lámpás csomópont: zöldre várok',
 });
 
 export const GUARD_LOG = Object.freeze({ rows: 4, fadeAfter: 8, hideAfter: 20, holdNow: 0.4, standing: 0.5 });
@@ -31,7 +33,7 @@ export const GUARD_LOG = Object.freeze({ rows: 4, fadeAfter: 8, hideAfter: 20, h
 export function entryText(e) {
   const t = Math.max(0, Math.floor(e.t)), mm = String(Math.floor(t / 60)).padStart(2, '0'), ss = String(t % 60).padStart(2, '0');
   const who = e.driver === 'manual' ? 'kézi' : e.driver === 'net' ? 'háló' : '';
-  const what = e.brake ? 'vészfék' : e.cause === 'red' ? 'megállás' : 'lassítás';
+  const what = e.gaveUp ? 'nem látom a lámpát, továbbengedem' : e.brake ? 'vészfék' : e.cause === 'red' || e.cause === 'signal' ? 'megállás' : 'lassítás';
   const where = `${CAUSES[e.cause] || 'akadály'}${Number.isFinite(e.distance) ? ` ${e.distance.toFixed(1).replace('.', ',')} m` : ''}`;
   const kmh = Number.isFinite(e.speed) ? ` · ${Math.round(e.speed * 3.6)} km/h` : '';
   return `${mm}:${ss} · ${who ? `${who} · ` : ''}${what} · ${where}${kmh}`;
