@@ -4,8 +4,35 @@ A self-driving car in a procedurally generated city, running entirely in the bro
 driven by small neural networks that are written by hand and trained by our own code in the
 browser: no ML library, no pretrained model from elsewhere.
 
-**Status: M0, skeleton.** The page builds and shows a placeholder scene. The plan, budgets and
-milestones are in [PLAN.md](PLAN.md).
+**Status: M7, polish.** The car drives itself through traffic with networks trained by our own
+code, a safety layer watches over it and over a human driver, and the page runs from a
+double-click. The plan, budgets, milestones and every measured number are in [PLAN.md](PLAN.md).
+
+**Demo:** <https://david030822.github.io/onvezeto-auto/> (Chrome on a desktop or laptop; it
+needs WebGL 2). The page starts driving at once with the weights that ship with it.
+
+## How to drive
+
+The page is in Hungarian; the panel on the left names the driver (*Vezető*), the view (*Nézet*)
+and the speed limit (*Sebességhatár*).
+
+| Key | What it does |
+|---|---|
+| M | who drives: the expert, you, the neural network (in turn) |
+| ↑ ↓ ← → or W S A D | throttle, brake, steering when you drive |
+| Shift / Cmd | gear up / down (R · N · D); to D or R only standing, with the brake held |
+| Q / E or [ / ] | indicators |
+| O | free driving: every limit and the guardian off while you drive |
+| C | view: behind the car (drag to orbit, F / L / R for front, left, right), the driver's seat, a free camera (W A S D, drag to look, Q / E or wheel for height) |
+| I | "what the AI sees": the camera images, the detections and the top-down grid |
+| K | lane overlay |
+| N / V | time of day (day, dusk, night) / rain |
+| click on the map | a destination: the car drives there and stops; right click clears it |
+
+A gamepad works too. With a VR headset and a browser that offers WebXR, a *VR* button puts you
+in the driver's seat. *Tanítás újra* retrains every network live in the browser (the whole
+run took 57 minutes in our cloud test container). Options after `#` in the address are listed in [CLAUDE.md](CLAUDE.md#commands),
+for example `#w42` for another city, `#night#rain`, `#cars0` for empty streets.
 
 ## The idea
 
@@ -27,14 +54,14 @@ with an in-browser trained CNN) and reuses its noise functions, RGB-D camera and
 
 ## Roadmap
 
-- [ ] M0 — project skeleton, code carried over from the drone prototype, test harness
-- [ ] M1 — city generator and lane graph
-- [ ] M2 — the car: model, vehicle physics, expert driver
-- [ ] M3 — traffic: lights, other cars, pedestrians
-- [ ] M4 — perception: cameras, detector, top-down grid
-- [ ] M5 — learned driving and the safety layer (first stable version)
-- [ ] M6 — manual driving with the guardian
-- [ ] M7 — headset mode, polish, documentation
+- [x] M0 — project skeleton, code carried over from the drone prototype, test harness
+- [x] M1 — city generator and lane graph
+- [x] M2 — the car: model, vehicle physics, expert driver
+- [x] M3 — traffic: lights, other cars, pedestrians
+- [x] M4 — perception: cameras, detector, top-down grid
+- [x] M5 — learned driving and the safety layer (first stable version)
+- [x] M6 — manual driving with the guardian
+- [ ] M7 — headset mode, day and night, cyclists, hosted demo, documentation
 
 ## Build
 
@@ -44,8 +71,7 @@ npm run build        # bundles src/ with three.js into dist/; open dist/index.ht
 npm run dev          # rebuild on save and serve on http://localhost:8000 (PORT=... to change)
 ```
 
-URL options after `#`: `w<number>` picks the world seed (`#w42`), `quick` will select short
-training runs for tests.
+The demo is published by `.github/workflows/pages.yml` on every push to `main`.
 
 ## Two rules
 
