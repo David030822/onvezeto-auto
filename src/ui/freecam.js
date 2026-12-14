@@ -32,7 +32,7 @@ export class FreeCamera {
         if ((k === 'q' || k === 'e') && !e.repeat && this.onKey) this.onKey(k);
         return;
       }
-      if (this.onKey) this.onKey(k);
+      if (this.onKey) this.onKey(k, e.code);
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
     window.addEventListener('blur', () => this.keys.clear());

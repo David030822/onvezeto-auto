@@ -84,7 +84,8 @@ const LANE_KEEP_ON = !/nolanekeep/.test(hash);          // the lane-departure nu
 const GUARD_SIGNALS = !/nosignals/.test(hash);          // signalled junctions from the sat-nav (M6.2); #nosignals turns them off
 const SCORE = /perception/.test(hash);                  // the M4 exit run: train, then score perception while driving (#77)
 const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-dump.mjs, tools/perception-lab.mjs)
-const TRAIN = /train/.test(hash) || (SCORE && !DUMP);                       // collect, train the perception network, then drive (M4.4)
+const SCORE_STORED = /stored/.test(hash);                   // with #perception: score the stored (bundled or cached) weights, no training
+const TRAIN = /train/.test(hash) || (SCORE && !DUMP && !SCORE_STORED);            // collect, train the perception network, then drive (M4.4)
 const DATASET_RUN = /dataset/.test(hash);               // collect the perception dataset and report it (M4.3)
 const DEMOS_RUN = /demos/.test(hash);                   // record the expert's demonstrations and report them (M5.2)
 const SYNC_READ = /syncread/.test(hash);
@@ -94,7 +95,7 @@ const AI_PANEL = /(^#|[#-])ai($|-)/.test(hash);           // open the "what the 
 // run (#train-drive, #perception, ...) it trains perception only, as before. The plain page drives
 // with stored weights: the cache, else the bundled ones; #nocache skips the cache.
 const LEARN = TRAIN && !(SCORE || DATASET_RUN || DEMOS_RUN || DRIVE_RUN || DAGGER_RUN);
-const STORED = !TRAIN && !(SCORE || DATASET_RUN || DEMOS_RUN || DRIVE_RUN || DAGGER_RUN);
+const STORED = !TRAIN && (SCORE_STORED || !(SCORE || DATASET_RUN || DEMOS_RUN || DRIVE_RUN || DAGGER_RUN));
 const NOCACHE = /nocache/.test(hash);
 const EXPERT = /expert/.test(hash);
 // #eval (M5.7, #96): the stored networks drive 20 simulated minutes in traffic from the start
@@ -196,7 +197,7 @@ const ORBIT_HINT = 'egérhúzás: körbejárás · F/L/R: elölről / balra / jo
 const HINTS = {
   expert: 'Az autó magát vezeti · M: kézi vezetés · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
   net: 'A neurális háló vezet · M: szakértő · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
-  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · Q / E: index balra / jobbra · M: önvezetés · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
+  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · Q / E vagy [ / ]: index balra / jobbra · M: önvezetés · C: nézet · I: MI nézet · K: sávok · másik város: #w123',
   free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · I: MI nézet · K: sávok',
 };
 state.gamepad = () => ({ connected: gamepad.connected, active: gamepad.active, steer: gamepad.steer, throttle: gamepad.throttle, brake: gamepad.brake });
@@ -248,13 +249,17 @@ const lookDir = new THREE.Vector3();
 state.view = (pos, look) => { if (state.viewMode !== 'free') setView('free'); freecam.lookFrom(...pos, ...look); };
 state.camera = freecam.pose;                                // read by the browser test
 state.eye = camera.position;                                // where the active camera is
-freecam.onKey = (k) => {
+// The indicator keys: Q / E, and [ / ] (David's test round, 2026-12-14). By key or by the
+// physical key, so [ and ] work on layouts that put other letters there (ő / ú on a Hungarian one).
+const INDICATOR_KEYS = { q: -1, e: 1, '[': -1, ']': 1 }, INDICATOR_CODES = { BracketLeft: -1, BracketRight: 1 };
+freecam.onKey = (k, code) => {
   if (k === 'k' && world && world.laneOverlay) world.laneOverlay.visible = !world.laneOverlay.visible;
   if (PRESET_KEYS[k] && state.phase === 'run') {
     if (state.viewMode !== 'chase') setView('chase');
     chase.setPreset(PRESET_KEYS[k]);
   }
-  if ((k === 'q' || k === 'e') && state.phase === 'run' && state.driver === 'manual' && state.viewMode !== 'free') setIndicator(k === 'q' ? -1 : 1);
+  const side = INDICATOR_KEYS[k] || INDICATOR_CODES[code] || 0;
+  if (side && state.phase === 'run' && state.driver === 'manual' && state.viewMode !== 'free') setIndicator(side);
   if (k === 'c' && state.phase === 'run') setView(VIEWS[(VIEWS.indexOf(state.viewMode) + 1) % VIEWS.length]);
   if (k === 'i' && state.phase === 'run') setAiPanel(!state.aiPanel.open);
   // M: expert → by hand → the network (once trained, M5.3) → expert.
@@ -364,6 +369,7 @@ state.placeCar = (x, z, heading) => {
   vehicle.x = x; vehicle.z = z; vehicle.heading = heading; vehicle.speed = 0; vehicle.steer = 0;
   safetyReady = false;
   safety.forget();
+  safetyQuiet = Infinity;                                   // a new scene: its first intervention is counted on its own
   laneKeep.forget();
   rearReady = false;
   if (state.viewMode === 'free') setView('chase');
@@ -379,6 +385,7 @@ state.stopCarAhead = (gap = 30) => {
     if (a.ego || a.broken || a.lane < 0) continue;
     const lane = world.lanes.lanes[a.lane];
     if (lane.kind !== 'road' || a.laneS < gap + 3) continue;
+    if (signalMap && signalMap[a.lane]) continue;            // not before a signalled line: the car must stop for the car (M6.2)
     if (traffic.agents.some((b) => b !== a && b.lane === a.lane && b.laneS < a.laneS && b.laneS > a.laneS - gap - 8)) continue;
     traffic.breakDown(a.id);
     a.vehicle.speed = 0;                                   // standing at once, where it was
@@ -493,7 +500,7 @@ function guardManual(ctl) {
   if (GUARD_LIMITER) state.safety.limited += safety.limitSpeed(guardedCtl, vehicle.speed, guardLimit) ? STEP : 0;
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
     tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock,
-    signal: GUARD_SIGNALS ? guardSignal : Infinity, signalHeads: guardHeads });
+    signal: GUARD_SIGNALS ? guardSignal : Infinity, signalHeads: guardHeads, mapped: GUARD_SIGNALS });
   if (safety.gaveUp !== state.safety.signalGiveUps) {
     // Two light cycles at a signalled line without seeing its head: the person is let go (logged).
     state.safety.signalGiveUps = safety.gaveUp;
@@ -529,7 +536,7 @@ function laneSteer(steer) {
   laneQuiet = 0;
   return out;
 }
-/** Q / E (or the pad's ◀ / ▶): the indicator, a lane change or turn wanted that way; again to cancel. */
+/** Q / E or [ / ] (or the pad's ◀ / ▶): the indicator, a lane change or turn wanted that way; again to cancel. */
 function setIndicator(side) {
   laneKeep.indicator = laneKeep.indicator === side ? 0 : side;
   indicatorAt = simClock;

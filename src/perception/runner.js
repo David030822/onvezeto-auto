@@ -13,8 +13,14 @@
  * most of the extra false ones. Pedestrians keep 0.85: at 0.6 the network saw about four that
  * were not there within 30 m at any time; 0.85 cost 5 points of tracked recall in the lab
  * (tools/perception-lab.mjs) and halved the false ones at 15–30 m.
+ * David's test round (2026-12-14, #120): empty boxes all over the HUD. With the bundled weights
+ * (version 3) and the height bands, #perception-stored on seed 2026 (120 s): cars 0.6 → 0.8 cut
+ * the false car tracks at 15–30 m from 705 to 202 with the same tracked recall (86.8%);
+ * pedestrians 0.85 → 0.95 cut their false tracks within 30 m from 1,017 to 643, for 63.9% →
+ * 61.1% tracked recall within 30 m. Close pedestrians in the path still stop the car through
+ * the depth image, whatever the class.
  */
-export const DETECT_THRESHOLD = Object.freeze([1, 0.6, 0.85, 0.6, 0.6, 0.6]);
+export const DETECT_THRESHOLD = Object.freeze([1, 0.8, 0.95, 0.6, 0.6, 0.6]);
 
 export class PerceptionRunner {
   /**
