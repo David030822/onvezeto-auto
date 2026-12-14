@@ -369,6 +369,7 @@ state.placeCar = (x, z, heading) => {
   vehicle.x = x; vehicle.z = z; vehicle.heading = heading; vehicle.speed = 0; vehicle.steer = 0;
   safetyReady = false;
   safety.forget();
+  safetyQuiet = Infinity;                                   // a new scene: its first intervention is counted on its own
   laneKeep.forget();
   rearReady = false;
   if (state.viewMode === 'free') setView('chase');
@@ -384,6 +385,7 @@ state.stopCarAhead = (gap = 30) => {
     if (a.ego || a.broken || a.lane < 0) continue;
     const lane = world.lanes.lanes[a.lane];
     if (lane.kind !== 'road' || a.laneS < gap + 3) continue;
+    if (signalMap && signalMap[a.lane]) continue;            // not before a signalled line: the car must stop for the car (M6.2)
     if (traffic.agents.some((b) => b !== a && b.lane === a.lane && b.laneS < a.laneS && b.laneS > a.laneS - gap - 8)) continue;
     traffic.breakDown(a.id);
     a.vehicle.speed = 0;                                   // standing at once, where it was
