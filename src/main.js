@@ -72,6 +72,7 @@ const CARS = Number((hash.match(/cars(\d+)/) || [])[1] ?? (DRIVE_RUN ? 0 : 30));
 const PEOPLE = Number((hash.match(/people(\d+)/) || [])[1] ?? (DRIVE_RUN ? 0 : 50));  // pedestrians (M3.4), #people0 for none
 const SENSORS = !/nosensors/.test(hash);                // the car's cameras (M4.1); #nosensors turns them off
 const SAFETY_ON = !/nosafety/.test(hash);               // the safety layer under the driving network (M5.5); #nosafety for the comparison
+const GUARDIAN_ON = !/noguardian/.test(hash);           // the same layer under a person's controls (M6.1); #noguardian for the comparison
 const SCORE = /perception/.test(hash);                  // the M4 exit run: train, then score perception while driving (#77)
 const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-dump.mjs, tools/perception-lab.mjs)
 const TRAIN = /train/.test(hash) || (SCORE && !DUMP);                       // collect, train the perception network, then drive (M4.4)
@@ -249,7 +250,7 @@ function stepCar(dt) {
           ctl = pushedCtl;
         }
       } else if (state.driver === 'net') ctl = netControls();
-      else ctl = state.viewMode === 'free' ? IDLE : driveKeys.update(vehicle.speed, VEHICLE);
+      else { followManual(); ctl = state.viewMode === 'free' ? IDLE : guardManual(driveKeys.update(vehicle.speed, VEHICLE)); }
       vehicle.step(ctl);
       if (traffic) traffic.step(simClock);
     }
@@ -282,14 +283,51 @@ function setDriver(mode) {
   if (mode === 'expert' || mode === 'net') replanExpert();
   if (mode === 'net') { netPid.reset(); netStall = 0; }
   safetyReady = false;                                     // until the next wide image
-  const shown = mode === 'net' && SAFETY_ON;
+  const shown = safetyOn();
   $('ai-safety').hidden = !shown;
   if (shown) $('ai-safety').textContent = 'Biztonsági réteg: vár a következő képre';
   if (traffic) traffic.setEgoDriven(mode === 'expert');
   $('st-driver').textContent = DRIVER_NAMES[mode];
   setView(state.viewMode);                                 // refreshes the hint line
 }
-const IDLE = { steer: 0, throttle: 0, brake: 0.3 };        // the car waits while you look around
+const IDLE = { steer: 0, throttle: 0, brake: 0.3 };
+// Other cars see ours through the expert's place on its route (traffic.js locate), which only
+// moved while the expert or the network drove: a car driven by hand stood, for the traffic, where
+// the person took over, and cars drove into it (found by the M6 browser test). By hand the expert
+// now follows the car along its route, and a new route is planned from where the car is once it
+// is more than 3 m off it (at most once a second).
+let followAt = -Infinity;
+function followManual() {
+  expert.update(vehicle);
+  if (Math.abs(expert.lateral) > 3 && simClock - followAt > 1) { followAt = simClock; replanExpert(); }
+}
+// Tests put the car somewhere, standing (the guardian test drives it at a parked car, M6.1). The
+// sensors start over: the safety layer waits for an image taken from there.
+state.placeCar = (x, z, heading) => {
+  vehicle.x = x; vehicle.z = z; vehicle.heading = heading; vehicle.speed = 0; vehicle.steer = 0;
+  safetyReady = false;
+  if (state.viewMode === 'free') setView('chase');
+  else if (state.viewMode === 'chase') chase.snap(vehicle);
+};
+// A car broken down in its lane, with the ego car placed `gap` m behind it in the same lane and
+// nothing in between (the guardian's tests, M6.1). Ground truth picks the scene; the car's
+// cameras see it like any other.
+state.stopCarAhead = (gap = 30) => {
+  if (!traffic) return null;
+  const p = { x: 0, z: 0, heading: 0 };
+  for (const a of traffic.agents) {
+    if (a.ego || a.broken || a.lane < 0) continue;
+    const lane = world.lanes.lanes[a.lane];
+    if (lane.kind !== 'road' || a.laneS < gap + 3) continue;
+    if (traffic.agents.some((b) => b !== a && b.lane === a.lane && b.laneS < a.laneS && b.laneS > a.laneS - gap - 8)) continue;
+    traffic.breakDown(a.id);
+    a.vehicle.speed = 0;                                   // standing at once, where it was
+    pointAt(lane, a.laneS - gap, p);
+    state.placeCar(p.x, p.z, p.heading);
+    return { id: a.id, x: a.vehicle.x, z: a.vehicle.z, heading: a.vehicle.heading };
+  }
+  return null;
+};        // the car waits while you look around
 
 // The driving network at the wheel (M5.3, #92). Its latest answer (steering, target speed) holds
 // until the next grid's answer arrives; a PID turns the target speed into throttle and brake, as
@@ -339,13 +377,35 @@ function netControls() {
   noteSafety(acted, out);
   return netCtl;
 }
+// The guardian (M6.1, #104): the same layer under the person's keys, checked every step against
+// the newest wide image and tracks, along the wheels' arc. Forward only; in R or rolling back it
+// stays out (its band is swept ahead of the car; the rear camera comes with M6.7).
+const guardedCtl = { steer: 0, throttle: 0, brake: 0, reverse: false };
+const GUARD_BLIND_SPEED = 2;                               // m/s the throttle works up to before the first image
+function guardManual(ctl) {
+  if (!GUARDIAN_ON || ctl.reverse || vehicle.speed < -0.05) return ctl;
+  if (!safetyReady) {
+    // No image of the road ahead yet (just after the switch to manual, or after the car was put
+    // somewhere): walking pace until there is one, rather than driving blind.
+    if (vehicle.speed < GUARD_BLIND_SPEED || ctl.throttle === 0) return ctl;
+    guardedCtl.steer = ctl.steer; guardedCtl.throttle = 0; guardedCtl.brake = ctl.brake; guardedCtl.reverse = ctl.reverse;
+    return guardedCtl;
+  }
+  guardedCtl.steer = ctl.steer; guardedCtl.throttle = ctl.throttle; guardedCtl.brake = ctl.brake; guardedCtl.reverse = ctl.reverse;
+  const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
+    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight) });
+  noteSafety(safety.guard(guardedCtl, vehicle.speed, VEHICLE.brakeDecel), out);
+  return guardedCtl;
+}
+/** Whether the safety layer watches the driver at the wheel now: the network, or a person (the guardian). */
+function safetyOn() { return state.driver === 'net' ? SAFETY_ON : state.driver === 'manual' && GUARDIAN_ON; }
 // Safety interventions, counted and logged once per episode: an episode starts when the layer
 // first overrides the controls and ends after SAFETY_QUIET s without an override.
 const safety = new SafetyLayer(CAR), safetyGrid = new ObstacleGrid(), safetyLight = { cls: 0, distance: Infinity };
 const SAFETY_QUIET = 1;
 let safetyTracks = [], safetyReady = false, safetyQuiet = Infinity;
 state.safetyLayer = safety; state.safetyGrid = safetyGrid;
-state.safety = { on: SAFETY_ON, interventions: 0, steps: 0, brakeSteps: 0, causes: { obstacle: 0, car: 0, pedestrian: 0, red: 0 }, gridMs: 0 };
+state.safety = { on: SAFETY_ON, guardian: GUARDIAN_ON, interventions: 0, manual: 0, steps: 0, brakeSteps: 0, causes: { obstacle: 0, car: 0, pedestrian: 0, red: 0 }, gridMs: 0 };
 function noteSafety(acted, out) {
   if (!acted) { safetyQuiet += STEP; return; }
   const st = state.safety;
@@ -353,16 +413,23 @@ function noteSafety(acted, out) {
   if (out.brake) st.brakeSteps++;
   if (safetyQuiet >= SAFETY_QUIET) {
     st.interventions++;
+    if (state.driver === 'manual') st.manual++;
     if (out.cause) st.causes[out.cause]++;
     const r2 = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
     events.add('safety', simClock, ['ego'], vehicle.x, vehicle.z,
-      { cause: out.cause, ttc: r2(out.ttc), cap: r2(out.cap), distance: r2(out.distance), speed: r2(vehicle.speed), brake: out.brake });
+      { driver: state.driver, cause: out.cause, ttc: r2(out.ttc), cap: r2(out.cap), distance: r2(out.distance), speed: r2(vehicle.speed), brake: out.brake });
   }
   safetyQuiet = 0;
 }
 /** A new wide image: the safety layer's obstacles and tracks from it, around the car as it is now. */
-function paintSafety(tracks) {
-  if (!SAFETY_ON) return;
+function paintSafety(tracks, from = rig.frames.wide) {
+  if (!safetyOn()) return;
+  // An image taken more than 5 m from where the car is now (the car was put somewhere else while
+  // it was in flight, __app.placeCar) shows another place: wait for the next one. Driving, the car
+  // moves about 2.5 m during a read-back at 70 km/h. `from` is where the image was taken: the
+  // rig's record for the frame loop's asynchronous images, the car's pose for the synchronous
+  // ones of a scored drive (captureAt does not update the rig's record).
+  if (Math.hypot(from.x - vehicle.x, from.z - vehicle.z) > 5) return;
   safetyGrid.paintFrame(rig.cams.wide, vehicle);
   state.safety.gridMs = +safetyGrid.ms.toFixed(2);
   safetyTracks = tracks;
@@ -410,6 +477,7 @@ function loop(now) {
       grid.paintFrame(rig.cams.wide, vehicle);
       if (runner) grid.paintTracks(tracker.confirmed(now / 1000, confirmedNow), vehicle);
       gridFrames++;
+      if (state.driver === 'manual') paintSafety(runner ? confirmedNow : NO_TRACKS);
       if (state.driver === 'net' && driving) {
         paintSafety(runner ? confirmedNow : NO_TRACKS);
         if (driving.submit((buf) => driveInputs(buf, grid.data, runner ? confirmedNow : NO_TRACKS, vehicle))) state.driveLive.actions++;
@@ -419,7 +487,7 @@ function loop(now) {
       aiView.drawCamera(arrived);
       if (arrived === 'wide') {
         aiView.drawGrid(grid.data);
-        if (state.driver === 'net' && SAFETY_ON && safetyReady) aiView.drawSafety(safety);
+        if (safetyOn() && safetyReady) aiView.drawSafety(safety);
       }
       state.aiPanel.updates = aiView.updates;
       state.aiPanel.ms = +aiView.ms.toFixed(2);
@@ -558,6 +626,7 @@ function placeTraffic() {
   trafficMesh.update(traffic ? traffic.agents : [], world.parked);
   $('st-cars').textContent = `${moving} + ${world.parked.length}`;
   state.parkedCar = (i) => { const r = world.parked[i]; return { x: r.x, z: r.z, heading: r.heading }; };
+  state.parkedCount = world.parked.length;
   if (!traffic) return;
   state.traffic = traffic.stats();
   state.trafficCar = (i) => { const r = traffic.objects[i]; return { x: r.x, z: r.z, heading: r.heading, speed: r.speed }; };
@@ -586,7 +655,7 @@ function setAiPanel(open) {
   }
   $('ai-note').textContent = (runner && runner.ready ? 'Keretek: a felismerő háló találatai. Felülnézet: út (szürke), festés (fehér), magasság (narancs), követett tárgyak (piros), az autó (kék).'
     : 'A felismerő háló még nincs betanítva: írd a cím végére, hogy #train. A képek és a felülnézet így is élnek.')
-    + (SAFETY_ON && state.driver === 'net' ? ' A felülnézeten a sáv a biztonsági réteg által figyelt út (zöld: szabad, sárga: lassít, piros: fékez).' : '');
+    + (safetyOn() ? ' A felülnézeten a sáv a biztonsági réteg által figyelt út (zöld: szabad, sárga: lassít, piros: fékez).' : '');
 }
 state.grid = () => ({ size: GRID.size, channels: GRID.channels, frames: gridFrames, ms: +grid.ms.toFixed(2), data: Array.from(grid.data) });
 async function runTraining() {
@@ -865,7 +934,7 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
     g.clear();
     g.paintFrame(rig.cams.wide, vehicle);
     g.paintTracks(tracks, vehicle);
-    paintSafety(tracks);
+    paintSafety(tracks, pose);
     const tc = performance.now();
     const a = await driving.actNow((buf) => driveInputs(buf, g.data, tracks, pose));
     ms += performance.now() - tc;
@@ -1134,7 +1203,7 @@ function sensorImageOf(cam) {
   return cv.toDataURL();
 }
 function sensorStats(ms) {
-  state.sensors.slow = rig.slow;
+  state.sensors.slow = rig.slow; state.sensors.slowSwitches = rig.slowSwitches;
   state.sensors.frameMs = +rig.frameMs.toFixed(1);
   if (runner && runner.ready) {
     const p = state.perception.live;

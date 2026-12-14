@@ -5,3 +5,4 @@ shot-*.png
 .DS_Store
 lab-data/
 drive-eval.json
+bad-driver.json

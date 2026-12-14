@@ -243,6 +243,17 @@ export class Traffic {
   }
 
   /** Lets the traffic drive the ego car (the expert's mode), or hands it back (manual driving). */
+  /**
+   * Breaks a car down where it is (M6.1, the guardian's tests): it brakes to a stop and stays,
+   * and the cars behind it queue as behind any stopped car. `on` false lets it drive again.
+   */
+  breakDown(id, on = true) {
+    const a = this.agents[id];
+    if (!a || a.ego) return null;
+    a.broken = on;
+    return a;
+  }
+
   setEgoDriven(on) {
     if (!this.ego) return;
     this.ego.external = !on;
@@ -406,6 +417,7 @@ export class Traffic {
         const resist = v > 0 ? VEHICLE.rolling + VEHICLE.air * v * v : 0;
         c.throttle = Math.min(1, (acc + resist) / driveAccel(v)); c.brake = 0;
       } else { c.throttle = 0; c.brake = Math.min(1, -acc / VEHICLE.brakeDecel); }
+      if (a.broken) { c.throttle = 0; c.brake = 1; }   // broken down where it stands (breakDown)
       const frontBefore = ex.s + FRONT;
       const before = car.distance;
       car.step(c, dt);

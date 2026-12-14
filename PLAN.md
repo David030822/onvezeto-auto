@@ -399,6 +399,17 @@ nudges the steering at lane departure. Intervention log on the HUD.
 *Exit:* scripted bad-driver tests (full throttle at a red light with cross traffic, at a crossing
 pedestrian, at a stopped car), 50 runs each, 0 collisions.
 
+*Progress.* M6.1 (#104): the M5 safety layer runs under the person's keys, unchanged in what it
+sees (depth image, tracks, red heads) and in its band along the wheels' arc. Without a speed
+controller to cap, it acts on the controls: the throttle is cut within 0.5 m/s of the cap, the car
+is braked as hard as the stop needs above it and fully when the layer says so, and a stop with the
+cap at 0 is held with half brake while the throttle key stays down. Forward only (reversing: M6.7).
+Node tests with the throttle floored: a stopped car from 50 km/h, stopped 2.1 m behind it; an
+obstacle seen only in depth from 30 km/h; a red head from 50 km/h, bumper 1.0 m before it, and
+free again at green; a car in a parking bay beside the path, no intervention. In the browser, full
+throttle at a car broken down 30 m ahead in the lane stops short of it with no collision (#expert
+page, depth image only while the bundled weights are a version behind).
+
 **M7 — Polish.** WebXR cockpit mode, day and night, more classes (cyclists, signs),
 documentation, a hosted demo.
 

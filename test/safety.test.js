@@ -181,3 +181,67 @@ test('lane keeping does not bend the band onto the kerb, and a turn ends in a st
   const R = 1 / turn.curvature;
   assert.ok(Math.abs(a.f - R) < 1e-6 && Math.abs(a.r - (R + 40 - (Math.PI / 2) * R)) < 1e-6, JSON.stringify(a));
 });
+
+// The guardian under a person (M6.1, #104): the throttle held to the floor, no speed controller.
+function floored({ speed, seconds, scene, light = () => null }) {
+  const car = new Vehicle({ x: 0, z: 0, heading: 0, speed });
+  const ctl = { steer: 0, throttle: 0, brake: 0 };
+  const layer = new SafetyLayer(CAR), grid = new ObstacleGrid(), tracks = [];
+  let acted = 0, t = 0;
+  for (let i = 0; i < seconds / STEP; i++, t += STEP) {
+    if (i % 6 === 0) {
+      grid.clear(); grid.setPose(car); tracks.length = 0;
+      scene(t, grid, tracks);
+      layer.check({ pose: car, speed: car.speed, steer: 0, obstacles: grid, tracks, light: light(car) });
+    }
+    ctl.throttle = 1; ctl.brake = 0;                    // the bad driver
+    if (layer.guard(ctl, car.speed, VEHICLE.brakeDecel)) acted++;
+    car.step(ctl);
+  }
+  return { car, acted };
+}
+
+test('guardian: full throttle at a stopped car from 50 km/h stops short of it and holds', () => {
+  const at = 60;
+  const r = floored({ speed: 50 / 3.6, seconds: 20, scene: (t, grid, tracks) => {
+    box(grid, at, 0, 4.6, 1.9);
+    tracks.push({ cls: CLASS.car, px: at, pz: 0, vx: 0, vz: 0 });
+  } });
+  const gap = at - 2.3 - (r.car.x + FRONT);
+  console.log(`  stopped ${gap.toFixed(2)} m behind it with the throttle held, ${r.acted} steps overridden`);
+  assert.ok(r.car.speed < 0.05, `standing (${r.car.speed.toFixed(2)} m/s)`);
+  assert.ok(gap > 0.3 && gap < 4, `${gap.toFixed(2)} m behind`);
+});
+
+test('guardian: full throttle at a pedestrian seen only in the depth image, from 30 km/h', () => {
+  const at = 30;
+  const r = floored({ speed: 30 / 3.6, seconds: 15, scene: (t, grid) => box(grid, at, 0, 0.5, 0.5) });
+  const gap = at - 0.25 - (r.car.x + FRONT);
+  assert.ok(r.car.speed < 0.05 && gap > 0.3, `${gap.toFixed(2)} m short, ${r.car.speed.toFixed(2)} m/s`);
+});
+
+test('guardian: full throttle at a red light stops before the line, and drives on at green', () => {
+  const head = 50;                                      // the head stands beside the stop line
+  let red = true;
+  const r = floored({ speed: 50 / 3.6, seconds: 15, scene: () => {},
+    light: (car) => ({ cls: red ? CLASS.red : CLASS.green, distance: head - car.x }) });
+  const front = r.car.x + FRONT;
+  console.log(`  stopped with the bumper ${(head - front).toFixed(2)} m before the head`);
+  assert.ok(r.car.speed < 0.05, 'standing');
+  assert.ok(front < head && front > head - 4, `bumper at ${front.toFixed(2)} m`);
+  red = false;
+  const layer = new SafetyLayer(CAR);
+  layer.check({ pose: r.car, speed: 0, steer: 0, light: { cls: CLASS.green, distance: head - r.car.x } });
+  const ctl = { steer: 0, throttle: 1, brake: 0 };
+  assert.equal(layer.guard(ctl, 0, VEHICLE.brakeDecel), false, 'green: the person drives');
+  assert.equal(ctl.throttle, 1);
+});
+
+test('guardian: a car parked beside the path changes nothing', () => {
+  const r = floored({ speed: 50 / 3.6, seconds: 6, scene: (t, grid, tracks) => {
+    box(grid, 40, 2.6, 4.6, 1.9);                       // a parking bay to the right
+    tracks.push({ cls: CLASS.car, px: 40, pz: 2.6, vx: 0, vz: 0 });
+  } });
+  assert.equal(r.acted, 0);
+  assert.ok(r.car.x > 70, `drove on to ${r.car.x.toFixed(1)} m`);
+});

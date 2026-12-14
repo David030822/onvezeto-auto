@@ -61,6 +61,7 @@ export class SensorRig {
     this.now = now;                   // wall clock in ms (injectable for tests)
     this.frameMs = 0;                 // smoothed wall time between update() calls
     this.slow = false;                // slow-GPU mode (SLOW)
+    this.slowSwitches = 0;            // times the mode changed (the browser test's rate check needs it steady)
     this._lastCall = 0;
     this._lastStart = -Infinity;
     this.async = async;
@@ -109,8 +110,8 @@ export class SensorRig {
     const now = this.now();
     if (this._lastCall) this.frameMs += (now - this._lastCall - this.frameMs) * 0.2;
     this._lastCall = now;
-    if (!this.slow && this.frameMs > SLOW.enterMs) this.slow = true;
-    else if (this.slow && this.frameMs < SLOW.exitMs) this.slow = false;
+    if (!this.slow && this.frameMs > SLOW.enterMs) { this.slow = true; this.slowSwitches++; }
+    else if (this.slow && this.frameMs < SLOW.exitMs) { this.slow = false; this.slowSwitches++; }
     let arrived = null, inFlight = false;
     for (const name of this.names) {
       const cam = this.cams[name];
