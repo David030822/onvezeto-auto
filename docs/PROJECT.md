@@ -3,8 +3,8 @@
 A short account of what was built and how. For the detailed plan, budgets and every measured
 number, see [PLAN.md](../PLAN.md); for how to work in the repository, [CLAUDE.md](../CLAUDE.md).
 
-*Written 2026-12-14, during M7. Places marked **[TBD]** wait for the M5/M6 exit runs on the demo
-Mac; fill them in when those land.*
+*Written 2026-12-14 and 15, during M7. The M5 and M6 exit numbers were measured on the demo Mac
+overnight (PLAN.md §5).*
 
 ## 1. The product
 
@@ -191,8 +191,8 @@ weights are used.
 | M2 Car and expert | Dec 11–12 | SUV model, bicycle physics, cameras, route planner, expert, harness | Worst lateral error 0.226 m over 10 min (limit 0.6 m) |
 | M3 Traffic | Dec 12 | Lights, IDM cars, parked cars, pedestrians, collisions | 30 min on 6 seeds: 0 collisions, 0 red runs, no gridlock |
 | M4 Perception | Dec 12–13 | Camera rig, dataset, detector, tracker, grid, AI panel | Cars 89.3%, pedestrians 93.5% tracked within 30 m (target 85%); lights 62% (target 95%, not met) |
-| M5 Learned driving | Dec 13–14 | Demonstrations, driving network, DAgger, safety layer, weight cache, pretrain | **[TBD: 3 seeds × 20 min, collisions and red lights with the layer on/off]** |
-| M6 Manual + guardian | Dec 14 | Guardian, signalled junctions, HUD log, lane nudge, shadow mode, gamepad, rear camera, lamps, free driving, destinations | **[TBD: bad-driver scenes, 3 × 50 runs, collisions]** |
+| M5 Learned driving | Dec 13–14 | Demonstrations, driving network, DAgger, safety layer, weight cache, pretrain | Layer on / off, 3 seeds × 20 min: 1 / 28 collisions, 11 / 45 red runs; target 0 / 0 **not met** |
+| M6 Manual + guardian | Dec 14 | Guardian, signalled junctions, HUD log, lane nudge, shadow mode, gamepad, rear camera, lamps, free driving, destinations | Red light 0/50 and stopped car 0/50 collisions; crossing pedestrian 20/50; **2 of 3 scenes met** |
 | M7 Polish | Dec 14–15 | Red-light stalls fixed, cyclists, dusk / night / rain, WebXR cockpit, GitHub Pages demo | Default page ~265 s: rescues 17 → 3; cyclists 30 min × 6 seeds, 0 collisions |
 
 ### 3.3 Problems worth remembering
@@ -217,17 +217,27 @@ weights are used.
 
 ## 4. Results
 
-**[TBD: replace with the final table once the exit runs land.]**
-
 | Measure | Value | Source |
 |---|---|---|
 | Expert in full traffic, 30 min × 6 seeds | 0 collisions, 0 red runs | M3, `npm run sim` |
 | Perception, tracked within 30 m | cars 89.3%, pedestrians 93.5%, light state 61.6% | M4, `#perception` |
 | DAgger, 3 seeds × 180 s in traffic | rescues 54 → 23, collisions 13 → 4 | M5.4, `#dagger` |
-| Network + safety layer, 3 seeds × 20 min | **[TBD]** | M5 exit, `npm run drive-eval` |
-| Bad-driver scenes, 3 × 50 runs | **[TBD]** | M6 exit, `npm run bad-driver` |
+| Network driving in traffic, 3 seeds × 20 min, layer on / off | 6.4 / 21.7 km, 1 / 28 collisions, 11 / 45 red runs, lateral error 0.03–0.16 / 0.23–0.26 m | M5 exit, `npm run drive-eval`, Mac |
+| Bad-driver scenes, guardian on, 50 runs each | red light 0, stopped car 0, crossing pedestrian 20 collisions | M6 exit, `npm run bad-driver`, Mac |
 | Cyclists, 30 min × 6 seeds | 0 expert collisions, 0 with bicycles | M7.3, `npm run sim -- bikes` |
-| Whole training run | 57 min in the cloud container (software GPU); Mac **[TBD]** | `npm run pretrain` |
+| Whole training run | 57 min in the cloud container (software GPU); not yet run on the Mac | `npm run pretrain` |
+
+What the exit numbers say:
+
+- **The safety layer works, at a price.** With it on, collisions fall from 28 to 1 and red runs
+  from 45 to 11, but the car covers less than a third of the distance: it stands too much (482
+  rescues, 447 of them for stalls; two thirds of its 242 interventions were for red heads). That
+  run used the code from before the M7.1 fix for stalls at reds, which cut stall rescues from 15
+  to 1 in a shorter test on the page. Collisions are counted as distinct incidents (contacts with
+  the same agent under 1.5 s apart merged).
+- **The guardian stops for lights and cars, not yet reliably for a pedestrian stepping out.** In
+  the 20 pedestrian collisions it was already braking fully, but too late (12–47 km/h at contact):
+  a person entering the lane close ahead is seen later than a stopped car.
 
 ## 5. Running it
 
