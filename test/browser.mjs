@@ -17,6 +17,7 @@ import { join, extname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
+import { installXrMock } from './helpers/xr-mock.js';
 
 const mode = process.argv[2] || 'run';
 const DIST = resolve('dist');
@@ -497,6 +498,60 @@ async function skyChecks() {
   else console.log(`sky: night in the rain, ${night.calls} draw calls, wide camera frames ${night.wide} → ${wide}; N and V switched to "${day.text}", then "${dusk.text}" (screenshots shot-night.png, shot-dusk.png)`);
 }
 
+// The headset cockpit (M7.4, #127), with a stand-in headset (helpers/xr-mock.js): the VR button
+// appears, the session renders the cockpit in both eyes from the session's own frames, the
+// vignette closes while the car accelerates or turns, the reduced speed holds the expert under
+// 30 km/h, the car's cameras keep running, and leaving gives the page its window loop back.
+async function xrChecks() {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 760 }, deviceScaleFactor: 1 });
+  const errors = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text().slice(0, 300)); });
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
+  await page.addInitScript(installXrMock);
+  await page.goto(`${base}#expert`);
+  const ready = await page.waitForFunction(() => window.__app && window.__app.phase === 'run' && window.__app.xr.supported, null, { timeout: TIMEOUT, polling: 1000 }).then(() => true, () => false);
+  if (!ready) { fail('xr: no run phase with the VR button'); await page.close(); return; }
+  const shown = await page.evaluate(() => [!document.getElementById('xr').hidden, !document.getElementById('xr-slow').hidden]);
+  const wide0 = await page.evaluate(() => { const w = window.__app.perception.live.wide; return w ? w.done : 0; });
+  // The button's own click handler (as for leaving below): with the web fonts blocked the panel
+  // runs taller and the button can sit below the 760 px test window.
+  await page.evaluate(() => document.getElementById('xr').click());
+  const started = await page.waitForFunction(() => window.__app.xr.frames > 10, null, { timeout: 60000 }).then(() => true, () => false);
+  let vmax = 0, vmin = 1, vtop = 0, ytop = 0, speedTop = 0;
+  const t0 = Date.now();
+  while (started && Date.now() - t0 < 40000) {
+    const r = await page.evaluate(() => ({ ...window.__app.xr, v: window.__app.car.speed, t: window.__app.lights.t }));
+    vmax = Math.max(vmax, r.vignette); vmin = Math.min(vmin, r.vignette);
+    vtop = Math.max(vtop, Math.abs(r.accel)); ytop = Math.max(ytop, Math.abs(r.yawRate));
+    if (r.t > 8) speedTop = Math.max(speedTop, r.v * 3.6);   // after the car has slowed to the cap
+    await page.waitForTimeout(250);
+  }
+  const during = await page.evaluate(() => ({ xr: { ...window.__app.xr }, view: window.__app.viewMode,
+    wide: window.__app.perception.live.wide ? window.__app.perception.live.wide.done : 0, mock: window.__xrMock.session.frames }));
+  await page.screenshot({ path: 'shot-xr.png' });
+  // The button's own click handler, without Playwright's scroll-into-view: under load the
+  // panel's stats can push it past the bottom of the 760 px test window.
+  await page.evaluate(() => document.getElementById('xr').click());
+  const ended = await page.evaluate(() => ({ ...window.__app.xr }));
+  const f0 = await page.evaluate(() => window.__app.frameCount);
+  const resumed = await page.waitForFunction((n) => window.__app.frameCount > n + 5, f0, { timeout: 30000 }).then(() => true, () => false);
+  const after = await page.evaluate(() => ({ view: window.__app.viewMode, button: document.getElementById('xr').textContent }));
+  await page.close();
+  const real = errors.filter((e) => !/ERR_FAILED|net::/.test(e));          // blocked font requests, as in open()
+  if (real.length) fail(`xr: errors ${JSON.stringify(real.slice(0, 3))}`);
+  else if (!shown[0] || !shown[1]) fail(`xr: buttons shown ${JSON.stringify(shown)}`);
+  else if (!started || during.view !== 'cockpit' || !during.xr.presenting) fail(`xr: the session did not render (${JSON.stringify(during)})`);
+  else if (Math.abs(during.mock - during.xr.frames) > 3) fail(`xr: ${during.xr.frames} page frames for ${during.mock} headset frames`);
+  else if (!(vmax > 0.2) || !(vmin < 0.05)) fail(`xr: the vignette did not follow the motion (from ${vmin} to ${vmax}; acceleration up to ${vtop}, yaw rate up to ${ytop})`);
+  else if (during.xr.limit !== 30 || speedTop > 31) fail(`xr: reduced speed ${during.xr.limit} km/h, the car went ${speedTop.toFixed(1)} km/h`);
+  else if (wide0 > 0 && !(during.wide > wide0)) fail(`xr: the car's cameras stopped in VR (${wide0} → ${during.wide})`);
+  else if (ended.presenting || !resumed || after.view !== 'chase' || after.button !== 'VR') fail(`xr: leaving VR ${JSON.stringify({ ended, resumed, after })}`);
+  else console.log(`xr: the cockpit rendered ${during.xr.frames} headset frames in both eyes; the vignette ran from ${vmin.toFixed(2)} to ${vmax.toFixed(2)} ` +
+    `(acceleration up to ${vtop.toFixed(1)} m/s², yaw rate up to ${ytop.toFixed(2)} rad/s); top speed ${speedTop.toFixed(1)} km/h under the 30 km/h comfort cap; ` +
+    `wide camera frames ${wide0} → ${during.wide}; leaving VR gave the window loop back (screenshot shot-xr.png)`);
+}
+
 // A destination on the map (M6.9): a click on the minimap drops a pin on the nearest road lane;
 // the route there is planned and drawn, the expert drives it and the sat-nav line counts down.
 // A right click takes the pin away. Run while the expert drives in the traffic (before the
@@ -607,8 +662,11 @@ try {
     await reverseChecks(page);
     await overrideChecks(page);
     await bikeChecks(page);
+    // Without a headset the VR buttons stay hidden (M7.4).
+    if (await page.evaluate(() => !document.getElementById('xr').hidden || window.__app.xr.supported)) fail('xr: VR buttons shown without a headset');
     await page.close();
     await skyChecks();
+    await xrChecks();
 
     // The plain page (M5.6, #95): no cache in a fresh browser, so it loads the weights compiled
     // into the bundle and the network drives at once, without training.

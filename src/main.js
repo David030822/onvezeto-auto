@@ -11,12 +11,14 @@ import { runBench, showBench } from './bench/page.js';
 import { runFps, showFps } from './bench/fps.js';
 import { FreeCamera } from './ui/freecam.js';
 import { CarMesh, CAR } from './sim/car-mesh.js';
-import { nearestLane, pointAt } from './world/lanes.js';
+import { nearestLane, pointAt, SPEED_LIMIT } from './world/lanes.js';
 import { rngFor, SALT } from './world/city.js';
 import { makeSolidMaterial } from './world/geometry.js';
 import { Minimap } from './ui/minimap.js';
 import { Vehicle, STEP, VEHICLE, SpeedController } from './sim/vehicle.js';
 import { ChaseCamera, CockpitCamera } from './ui/carcam.js';
+import { XRCockpit } from './ui/xr.js';
+import { COMFORT } from './ui/comfort.js';
 import { DriveKeys } from './ui/drive-keys.js';
 import { GamepadInput } from './ui/gamepad.js';
 import { RoutePlanner, nextTurn, limitAt, routePoint, planRoute } from './sim/route.js';
@@ -141,6 +143,10 @@ const freecam = new FreeCamera(camera, canvas);
 const minimap = new Minimap($('minimap'));
 const chase = new ChaseCamera(camera);
 const cockpit = new CockpitCamera(camera);
+// The headset cockpit (M7.4): only when the browser offers immersive VR; otherwise the page is
+// unchanged. While it presents, the session drives the frame loop instead of the window.
+const xrCockpit = new XRCockpit(renderer, scene, { onStart: xrStarted, onEnd: xrEnded });
+let viewBeforeXr = 'chase', speedCap = Infinity;
 const driveKeys = new DriveKeys();
 // A gamepad (M6.6) drives next to the keys: whichever was touched last. Its buttons do what the
 // gear keys, M, C and I do.
@@ -170,7 +176,7 @@ function loadWorld(newSeed, create = (sd) => createCityWorld(sd, { showLanes: LA
 }
 
 function resize() {
-  if (state.phase === 'fps') return;                    // fixed 1080p while measuring
+  if (state.phase === 'fps' || renderer.xr.isPresenting) return;   // fixed 1080p while measuring; the headset sets its own size
   const w = canvas.clientWidth, h = canvas.clientHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
@@ -811,7 +817,7 @@ function driveInputs(out, gridData, tracks, pose) {
   } else {
     nextTurn(expert.route, expert.s, driveTurn);
     driveV.turn = driveTurn.turn; driveV.turnDistance = driveTurn.distance;
-    driveV.limit = limitAt(world.lanes, expert.route, expert.s);
+    driveV.limit = Math.min(speedCap, limitAt(world.lanes, expert.route, expert.s));   // VR's reduced speed (M7.4)
   }
   driveV.light = lightAhead(tracks, pose, driveLight);
   driveV.lead = leadAhead(tracks, pose, driveLead);
@@ -819,7 +825,7 @@ function driveInputs(out, gridData, tracks, pose) {
 }
 
 function loop(now) {
-  if (state.phase !== 'run') { requestAnimationFrame(loop); return; }   // paused while retraining
+  if (state.phase !== 'run') { again(); return; }   // paused while retraining
   // Never negative: the probes set `last` from performance.now(), and on a
   // slow software GPU the frame timestamps rAF passes in can lag that clock by a minute, which
   // once wound the simulation back that far (the CI run of PR 101 stood still for 128 frames).
@@ -844,14 +850,27 @@ function loop(now) {
   if (state.viewMode === 'chase') chase.update(vehicle, dt);
   else if (state.viewMode === 'cockpit') cockpit.update(vehicle);
   else freecam.update(dt);
-  if (state.sky.rain) rain.update(camera, simClock);
-  renderer.render(scene, camera);
+  if (xrCockpit.presenting) {
+    state.xr.vignette = +xrCockpit.update(vehicle, dt).toFixed(3);
+    state.xr.accel = +xrCockpit.vignette.accel.toFixed(2); state.xr.yawRate = +xrCockpit.vignette.yawRate.toFixed(3);
+    if (state.sky.rain) rain.update(xrCockpit.camera, simClock);
+    renderer.render(scene, xrCockpit.camera);
+    state.xr.frames++;
+  } else {
+    if (state.sky.rain) rain.update(camera, simClock);
+    renderer.render(scene, camera);
+  }
   mainCalls = renderer.info.render.calls; mainTriangles = renderer.info.render.triangles;   // before the sensor passes
   if (rig) {
     // The rear camera only while reversing by hand (M6.7); its last image goes stale when it stops.
     const wantRear = rearWanted();
     if (wantRear !== rig.on.rear) { rig.enable('rear', wantRear); rearView.show(wantRear); if (!wantRear) rearReady = false; }
+    // The car's cameras render with the headset's XR off, or three.js would render them from
+    // the headset's view (as its Reflector does it).
+    const xrOn = renderer.xr.enabled;
+    renderer.xr.enabled = false;
     const arrived = rig.update(now / 1000, vehicle);       // after the main view, so it is never late
+    renderer.xr.enabled = xrOn;
     if (arrived === 'rear') { paintRear(); rearView.draw(); }
     if (arrived && arrived !== 'rear' && runner) runner.submit(arrived, rig.cams[arrived], rig.frames[arrived]);
     // The top-down grid (M4.6) is rebuilt from each new wide image, around the car as it is now.
@@ -926,8 +945,10 @@ function loop(now) {
     frames = 0; fpsT = now;
     $('st-fps').textContent = String(state.fps);
   }
-  requestAnimationFrame(loop);
+  again();
 }
+// The window's frames normally; the headset session's while it presents (three.js's animation loop).
+function again() { if (!xrCockpit.presenting) requestAnimationFrame(loop); }
 
 async function start() {
   resize();
@@ -974,6 +995,7 @@ async function start() {
   showWeights();
   $('retrain').disabled = !rig;
   $('retrain').onclick = () => retrain().then(showWeights);
+  setupXr();
   progress('Kész', '', 1);
   $('loading').hidden = true;
   last = performance.now();
@@ -1071,6 +1093,57 @@ let gridFrames = 0;
 let aiView = null;
 const hud = new Hud($('hud'), camera);
 state.hud = { boxes: 0 };
+// The headset (M7.4): read by the browser test with a mocked navigator.xr.
+state.xr = { supported: false, presenting: false, slow: true, frames: 0, vignette: 0, accel: 0, yawRate: 0, limit: null };
+state.enterXr = () => xrCockpit.enter();
+state.exitXr = () => xrCockpit.exit();
+
+// The VR buttons appear only when the browser offers an immersive session.
+async function setupXr() {
+  state.xr.supported = await XRCockpit.supported();
+  $('xr').hidden = $('xr-slow').hidden = !state.xr.supported;
+  if (!state.xr.supported) return;
+  $('xr').onclick = () => (xrCockpit.presenting ? xrCockpit.exit() : xrCockpit.enter()).catch((e) => showToast(`VR: ${e.message}`));
+  $('xr-slow').onclick = () => setXrSlow(!xrCockpit.slow);
+  setXrSlow(xrCockpit.slow);
+}
+
+// The reduced speed: the network's posted limit and the expert's route cap at 30 km/h while in
+// the headset with the option on. A person driving by hand keeps their own pace.
+function setXrSlow(on) {
+  xrCockpit.slow = state.xr.slow = on;
+  $('xr-slow').textContent = on ? 'VR: lassú tempó' : 'VR: rendes tempó';
+  $('xr-slow').setAttribute('aria-pressed', String(on));
+  applyXrSpeed();
+}
+function applyXrSpeed() {
+  speedCap = xrCockpit.presenting && xrCockpit.slow ? COMFORT.slowSpeed : Infinity;
+  state.xr.limit = Number.isFinite(speedCap) ? Math.round(speedCap * 3.6) : null;
+  const cap = Math.min(SPEED_LIMIT, speedCap);
+  if (expert && expert.limit !== cap) {
+    expert.limit = cap;
+    if (expert.route) expert.buildProfile();
+  }
+}
+
+function xrStarted() {
+  viewBeforeXr = state.viewMode;
+  setView('cockpit');                 // the car's body hidden: the headset sits inside it
+  state.xr.presenting = true;
+  $('xr').textContent = 'VR vége';
+  applyXrSpeed();
+  renderer.xr.setAnimationLoop(loop);   // the session's frames, after three.js has read the head pose
+}
+function xrEnded() {
+  renderer.xr.setAnimationLoop(null);
+  state.xr.presenting = false;
+  $('xr').textContent = 'VR';
+  applyXrSpeed();
+  resize();
+  setView(viewBeforeXr);
+  last = performance.now();
+  requestAnimationFrame(loop);
+}
 state.aiPanel = { open: false, updates: 0 };
 function setAiPanel(open) {
   if (!aiView) return;
@@ -1928,6 +2001,7 @@ const vehicle = new Vehicle();
 const rain = new Rain();
 scene.add(rain.mesh);
 camera.layers.enable(RAIN_LAYER);
+xrCockpit.camera.layers.enable(RAIN_LAYER);           // the headset sees the rain too (three.js copies its layers to both eyes)
 const headBeam = new THREE.SpotLight(0xfff2d8, 40, 60, 0.55, 0.6, 1.2);
 headBeam.visible = false;
 state.sky = { time: 'day', rain: false };

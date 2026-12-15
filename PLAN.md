@@ -522,6 +522,20 @@ day 85.7%); at night pedestrians are mostly missed. The depth channel and the ob
 not depend on the light, so the safety layer still stops for what is in the way. Training with
 the conditions mixed in is the fix, a retraining run left for later.
 
+M7.4 (#127), the WebXR cockpit: a "VR" button appears when the browser offers an immersive VR
+session; the headset view sits in the driver's seat (seated reference space), the session's own
+frames drive the page, and the car's cameras render with XR switched off around them. Comfort,
+from the course's simulator-sickness lecture: a fixed cockpit frame (dashboard, pillars, roof
+edge, a wheel that turns with the car's) as a rest frame; a vignette that closes with the
+car's acceleration (full at 2.5 m/s²) and yaw rate (full at 0.5 rad/s), quickly, and opens
+slowly; the seat follows the car's pose exactly, yaw only, with a level horizon; and a reduced
+speed ("VR: lassú tempó", on by default) that holds the network and the expert under 30 km/h.
+Checked with a stand-in headset in the cloud container (no headset there): from the start the
+expert accelerated at up to 2.9 m/s² and turned at up to 0.44 rad/s, the vignette ran 0–0.6 and
+was open again about a second into steady driving, the car settled at 29 km/h under the cap, and
+leaving VR gave the page its window frames back. Outside VR the cockpit is hidden: the
+`#expert` page drew 26 calls and 434,794 triangles before and after. Not yet tried in a real headset.
+
 ## 6. Risks
 
 | Risk | Plan |
