@@ -4,8 +4,9 @@ A self-driving car in a procedurally generated city, running entirely in the bro
 driven by small neural networks that are written by hand and trained by our own code in the
 browser: no ML library, no pretrained model from elsewhere.
 
-**Status: M0, skeleton.** The page builds and shows a placeholder scene. The plan, budgets and
-milestones are in [PLAN.md](PLAN.md).
+**Status: M7, polish.** The city, traffic, perception, the learned driver, the safety layer and
+manual driving with the guardian are done (M0–M6). What was built and how it was developed is in
+[docs/PROJECT.md](docs/PROJECT.md); the plan, budgets and every measured number in [PLAN.md](PLAN.md).
 
 ## The idea
 
@@ -27,13 +28,13 @@ with an in-browser trained CNN) and reuses its noise functions, RGB-D camera and
 
 ## Roadmap
 
-- [ ] M0 — project skeleton, code carried over from the drone prototype, test harness
-- [ ] M1 — city generator and lane graph
-- [ ] M2 — the car: model, vehicle physics, expert driver
-- [ ] M3 — traffic: lights, other cars, pedestrians
-- [ ] M4 — perception: cameras, detector, top-down grid
-- [ ] M5 — learned driving and the safety layer (first stable version)
-- [ ] M6 — manual driving with the guardian
+- [x] M0 — project skeleton, code carried over from the drone prototype, test harness
+- [x] M1 — city generator and lane graph
+- [x] M2 — the car: model, vehicle physics, expert driver
+- [x] M3 — traffic: lights, other cars, pedestrians
+- [x] M4 — perception: cameras, detector, top-down grid
+- [x] M5 — learned driving and the safety layer (first stable version)
+- [x] M6 — manual driving with the guardian
 - [ ] M7 — headset mode, polish, documentation
 
 ## Build
