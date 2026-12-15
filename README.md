@@ -6,7 +6,8 @@ browser: no ML library, no pretrained model from elsewhere.
 
 **Status: M7, polish.** The car drives itself through traffic with networks trained by our own
 code, a safety layer watches over it and over a human driver, and the page runs from a
-double-click. The plan, budgets, milestones and every measured number are in [PLAN.md](PLAN.md).
+double-click. What was built and how it was developed is in [docs/PROJECT.md](docs/PROJECT.md);
+the plan, budgets, milestones and every measured number are in [PLAN.md](PLAN.md).
 
 **Demo:** <https://david030822.github.io/onvezeto-auto/> (Chrome on a desktop or laptop; it
 needs WebGL 2). The page starts driving at once with the weights that ship with it.
