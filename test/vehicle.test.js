@@ -223,3 +223,14 @@ test('backing out after a crash: R, then ↑ drives backwards up to 15 km/h, ↓
   assert.equal(k.gear, 'D');
   assert.ok(car.speed > 3, `forwards again at ${(car.speed * 3.6).toFixed(1)} km/h`);
 });
+
+test('gear selector: the brake counts as held at the press, even if let go before the next frame', async () => {
+  const { k, press, release } = await keyboard();
+  // On a slow frame the person presses ↓, Ctrl twice and lets go of ↓ before update() runs.
+  press('ArrowDown'); press('Control'); press('Control'); release('ArrowDown');
+  k.update(0, VEHICLE);
+  assert.equal(k.gear, 'R');
+  // The next move without the brake is judged afresh: R → N is allowed, N → D is not.
+  press('Shift'); press('Shift'); k.update(0, VEHICLE);
+  assert.equal(k.gear, 'N');
+});

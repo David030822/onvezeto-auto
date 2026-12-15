@@ -82,7 +82,8 @@ const GUARDIAN_ON = !/noguardian/.test(hash);           // the same layer under 
 const GUARD_LIMITER = !/nolimiter/.test(hash);          // the guardian's speed limiter (M6.2); #nolimiter turns it off
 const LANE_KEEP_ON = !/nolanekeep/.test(hash);          // the lane-departure nudge under a person (M6.4); #nolanekeep turns it off
 const GUARD_SIGNALS = !/nosignals/.test(hash);          // signalled junctions from the sat-nav (M6.2); #nosignals turns them off
-const TAKEOVER_ON = !/notakeover/.test(hash);            // the safety driver who steers the network back (M6.9); #notakeover: rescues only
+const TAKEOVER_ON = !/notakeover/.test(hash);
+const NET_MAPPED = !/netunmapped/.test(hash);            // the network's safety layer reads lights through the map (M7.1); #netunmapped: any red            // the safety driver who steers the network back (M6.9); #notakeover: rescues only
 const SCORE = /perception/.test(hash);                  // the M4 exit run: train, then score perception while driving (#77)
 const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-dump.mjs, tools/perception-lab.mjs)
 const SCORE_STORED = /stored/.test(hash);                   // with #perception: score the stored (bundled or cached) weights, no training
@@ -458,7 +459,9 @@ function netControls() {
   // The car being put back on the route, a jump David saw as the car going forward and then back,
   // is left for a car stuck or still drifting away under the safety driver.
   if (TAKEOVER_ON && state.phase === 'run') {
-    if (takeoverT < 0 && lateral > TAKEOVER.lateral && netStall === 0) {
+    // Also from standing (M7.1): a car that drifted against a parked car or the kerb was held by
+    // its own safety layer until the stall rescue put it back.
+    if (takeoverT < 0 && lateral > TAKEOVER.lateral) {
       takeoverT = 0;
       state.driveLive.takeovers++;
       events.add('safety', simClock, ['ego'], vehicle.x, vehicle.z, { driver: 'net', cause: 'takeover', distance: Math.round(lateral * 100) / 100, speed: Math.round(vehicle.speed * 100) / 100, brake: false });
@@ -490,8 +493,12 @@ function netControls() {
   // image and the newest tracks, along the arc of the wheels' present angle (the network's answers
   // jitter by a few degrees, which over 20 m would swing the band into the kerbside posts). It caps
   // the target the PID follows, then overrides throttle and brake when the car is still above the cap.
+  // Lights as under the guardian (M7.1, #124): only this lane's head at a signalled junction on the
+  // sat-nav's map; a red read on a sign or a tree no longer stops the car and holds it there.
+  if (NET_MAPPED) mapAhead();
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
-    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock });
+    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock,
+    signalHeads: NET_MAPPED ? guardHeads : null, mapped: NET_MAPPED });
   netPid.update(safety.limit(want), vehicle.speed, STEP, netCtl);
   const acted = safety.apply(netCtl, vehicle.speed, VEHICLE.brakeDecel);
   noteSafety(acted, out);
@@ -521,6 +528,19 @@ function setOverride(on) {
   showToast(on ? 'Szabad vezetés: minden korlát kikapcsolva · O: vissza' : 'A védőrendszer újra figyel');
 }
 state.setOverride = setOverride;
+function mapAhead() {
+  if (simClock - guardLimitAt >= 0.1) {
+    const here = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
+    const lane = here.lane >= 0 ? world.lanes.lanes[here.lane] : null;
+    guardLimit = lane ? lane.speed : Infinity;
+    guardSignal = Infinity; guardHeads = null;
+    if (lane && signalMap && signalMap[lane.id] && lane.stopS - here.s < GUARD_SIGNAL_RANGE) {
+      pointAt(lane, here.s, guardLanePoint);
+      if (Math.cos(vehicle.heading - guardLanePoint.heading) > 0.8) { guardSignal = lane.stopS - here.s; guardHeads = signalMap[lane.id]; }
+    }
+    guardLimitAt = simClock;
+  } else guardSignal -= vehicle.speed * STEP;
+}
 function guardManual(ctl) {
   if (!GUARDIAN_ON || override) return ctl;
   if (ctl.reverse || vehicle.speed < -0.05) return guardReverse(ctl);
@@ -537,17 +557,7 @@ function guardManual(ctl) {
   // stop line of a signalled junction ahead in the car's lane (map data, never the light's colour;
   // M6.2, decided with David on 2026-12-14). Between lookups the line comes closer by the distance
   // driven. A lane the car points across or against (it is drifting over the centre line) has none.
-  if (simClock - guardLimitAt >= 0.1) {
-    const here = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
-    const lane = here.lane >= 0 ? world.lanes.lanes[here.lane] : null;
-    guardLimit = lane ? lane.speed : Infinity;
-    guardSignal = Infinity; guardHeads = null;
-    if (lane && signalMap && signalMap[lane.id] && lane.stopS - here.s < GUARD_SIGNAL_RANGE) {
-      pointAt(lane, here.s, guardLanePoint);
-      if (Math.cos(vehicle.heading - guardLanePoint.heading) > 0.8) { guardSignal = lane.stopS - here.s; guardHeads = signalMap[lane.id]; }
-    }
-    guardLimitAt = simClock;
-  } else guardSignal -= vehicle.speed * STEP;
+  mapAhead();
   if (GUARD_LIMITER) state.safety.limited += safety.limitSpeed(guardedCtl, vehicle.speed, guardLimit) ? STEP : 0;
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
     tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock,

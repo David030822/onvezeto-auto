@@ -284,7 +284,7 @@ test('a red head seen only now and then still stops the car; green or passing th
   assert.ok(r.car.x + FRONT > head, 'without the time (no memory) it runs the light');
   assert.ok(car.speed < 0.05 && front < head && front > head - 4, `bumper ${front.toFixed(2)} m, ${car.speed.toFixed(2)} m/s`);
   // Standing there with the head out of sight, it stays; a green head frees it at once.
-  layer.check({ pose: car, speed: 0, steer: 0, light: null, t: t + 20 });
+  layer.check({ pose: car, speed: 0, steer: 0, light: null, t: t + SAFETY.redHold - 1 });
   assert.equal(layer.out.cause, 'red', 'held while standing');
   layer.check({ pose: car, speed: 0, steer: 0, light: { cls: CLASS.green, distance: head - car.x }, t: t + 21 });
   assert.equal(layer.out.cap, Infinity);

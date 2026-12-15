@@ -294,6 +294,10 @@ async function gamepadChecks(page) {
   const during = await page.evaluate(() => window.__app.gamepad());
   // Shadow mode (M6.5, #108): with the networks loaded, the driving network answered alongside
   // at the grid rate and its answers were compared with the pad's driving; without them, none.
+  // The grid comes with the wide camera, which a software GPU runs at 0.2–0.5 Hz, so with the
+  // networks the check waits (trigger held) for the first answer.
+  await page.waitForFunction(() => !(window.__app.weights && window.__app.weights.source !== 'none') || window.__app.shadow().samples > 0,
+    null, { timeout: 30000 }).catch(() => {});
   const sh = await page.evaluate(() => ({ s: window.__app.shadow(), nets: !!(window.__app.weights && window.__app.weights.source !== 'none') }));
   if (sh.nets ? !(sh.s.samples > 0) : sh.s.samples !== 0) fail(`shadow: ${JSON.stringify(sh.s)} with networks ${sh.nets}`);
   else console.log(`shadow: ${sh.s.samples} answers compared (networks loaded: ${sh.nets}), steering difference ${sh.s.steerMae}, speed difference ${sh.s.speedMae} m/s, ${sh.s.disagreements} disagreements`);
@@ -421,6 +425,11 @@ async function overrideChecks(page) {
   await page.waitForFunction(() => Math.abs(window.__app.car.speed) < 0.05, null, { timeout: 60000 }).catch(() => {});
   await page.keyboard.up('ArrowDown');
   const free = await page.evaluate(() => ({ manual: window.__app.safety.manual, x: window.__app.car.x, z: window.__app.car.z }));
+  // The guardian sees the car ahead through the wide camera's grid. On a slow CI runner that
+  // camera delivers a frame every ten seconds or so, so wait for two fresh frames from where the
+  // car now stands before the throttle goes down, or the guardian acts on a grid from metres back.
+  const wf = await page.evaluate(() => window.__app.sensors.wide.frame);
+  await page.waitForFunction((n) => window.__app.sensors.wide.frame >= n + 2, wf, { timeout: 60000 }).catch(() => {});
   await page.keyboard.press('o');
   const off = await page.evaluate(() => window.__app.override);
   await page.keyboard.down('ArrowUp');
