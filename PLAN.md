@@ -478,6 +478,50 @@ rescues as their measure.
 **M7 — Polish.** WebXR cockpit mode, day and night, more classes (cyclists, signs),
 documentation, a hosted demo.
 
+M7.1 (#124), David's test of the merged build: the car sometimes stopped and stayed stopped. On
+the default page (network driving, cloud container), standstills over 3 s and their causes,
+before: two holds on a remembered red of 38.5 s and 19.4 s (`redHold` 40 s after a red read
+anywhere, a sign or a tree included), and 15 stops of about 3.8 s against an obstacle while
+drifted 0.6–2 m off the route, each ended by a stall rescue. Changes: the network's safety layer
+reads lights through the sat-nav's map as the guardian does (only this lane's head at a
+signalled junction; `#netunmapped` for the old reading); `redHold` 20 s (a red phase lasts at
+most 27 s and a car standing at the line sees its head through it); the safety driver also takes
+the wheel from standing. About 260 simulated s each: rescues 17 → 3 (stall rescues 15 → 1),
+red holds 2 → 0; the remaining stops were behind a real car (7.9 s) and against a lamp post.
+
+M7.3 (#126), cyclists: eight bicycles (`#bikes8`, the default on the page; none in the training
+and exit runs) ride the road lanes with the cars' expert at 4.7–5.5 m/s, a rider pedalling
+through a two-link leg whose knee comes from the pedal position by the law of cosines and whose
+joints are placed by forward kinematics (as the pedestrians' walk cycle). The simulator, the
+referee and the solid world treat a bicycle as a 0.75 m circle. `npm run sim -- bikes`, thirty
+simulated minutes on seeds 1–5 and 2026: no gridlock, the expert at 0 collisions and 0 red runs,
+the bicycles rode 53.1–58.0 km per seed with 0 collisions. Browser check, by hand at full
+throttle towards a bicycle stopped 30 m ahead: the guardian stopped the car 5.9 m (axle to
+axle) behind it through the obstacle grid, no collision. The detector has no cyclist class;
+the depth grid is what stops for one.
+
+M7.2 (#125), time of day and rain: day, dusk and night, each dry or in rain (`#dusk`, `#night`,
+`#rain`; N cycles the time of day, V the rain). Each sets the hemisphere light, the sun, the sky
+and the fog; street lamps (glowing heads and pools of light on the ground), the cars' head and
+tail lights and a spot light ahead of our car come on from dusk. Rain makes the light greyer and
+darker, brings the fog to 45–300 m and draws streaks in the main view only (layer 3; the car's
+cameras see the light and the fog, not the streaks). 34 draw calls at night in the rain against
+30 by day (cloud container). What it costs perception, the bundled weights (trained by day)
+scored with `#perception-stored` on seed 2026, 120 simulated s each, recall of tracks within
+30 m:
+
+| Condition | Cars | Pedestrians | Light state, from tracks |
+|---|---|---|---|
+| Day | 83.9% | 61.1% | 81.1% |
+| Dusk | 58.6% | 57.7% | 73.9% |
+| Night | 71.8% | 23.9% | 80.2% |
+| Day, rain | 89.1% | 51.5% | 81.1% |
+
+At dusk the orange sky and lamp light read as red heads (red precision within 15 m 10.2%, by
+day 85.7%); at night pedestrians are mostly missed. The depth channel and the obstacle grid do
+not depend on the light, so the safety layer still stops for what is in the way. Training with
+the conditions mixed in is the fix, a retraining run left for later.
+
 M7.4 (#127), the WebXR cockpit: a "VR" button appears when the browser offers an immersive VR
 session; the headset view sits in the driver's seat (seated reference space), the session's own
 frames drive the page, and the car's cameras render with XR switched off around them. Comfort,

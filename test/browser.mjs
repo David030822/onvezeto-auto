@@ -444,6 +444,60 @@ async function overrideChecks(page) {
   else console.log(`override: O let the car drive to ${gap.toFixed(1)} m behind a broken-down car with no intervention; O again and the guardian acted`);
 }
 
+// A cyclist ahead (M7.3, #126): the same scene as the guardian's, with a bicycle stopped in the
+// lane 30 m ahead instead of a car. The throttle held, the guardian stops the car short of it
+// and nothing is hit. Run after the override check, with the car driven by hand.
+async function bikeChecks(page) {
+  const before = await page.evaluate(() => {
+    const a = window.__app;
+    return { pick: a.stopCarAhead(30, true), driver: a.driver,
+      collisions: a.events.counts.collision, manual: a.safety.manual, x: a.car.x, z: a.car.z };
+  });
+  if (before.driver !== 'manual' || !before.pick) { fail(`cyclist: driver ${before.driver}, scene ${JSON.stringify(before.pick)}`); return; }
+  await page.keyboard.down('ArrowUp');
+  const stopped = await page.waitForFunction(([x, z, n]) => {
+    const a = window.__app, c = a.car;
+    return Math.hypot(c.x - x, c.z - z) > 3 && Math.abs(c.speed) < 0.05 && a.safety.manual > n;
+  }, [before.x, before.z, before.manual], { timeout: 180000 }).then(() => true, () => false);
+  await page.waitForTimeout(2000);                                  // the key still held
+  const after = await page.evaluate(() => ({ car: { ...window.__app.car }, collisions: window.__app.events.counts.collision,
+    manual: window.__app.safety.manual, last: window.__app.events.list.filter((e) => e.type === 'safety').slice(-1)[0] }));
+  await page.keyboard.up('ArrowUp');
+  const gap = Math.hypot(before.pick.x - after.car.x, before.pick.z - after.car.z);
+  if (!stopped) fail(`cyclist: with the throttle held the car did not stop with an intervention (${JSON.stringify(after)})`);
+  else if (after.collisions !== before.collisions) fail(`cyclist: ${after.collisions - before.collisions} collision(s)`);
+  else console.log(`cyclist: full throttle at a bicycle stopped 30 m ahead, the car stood ${gap.toFixed(1)} m from it (${after.last && after.last.cause}), no collision`);
+}
+
+// Time of day and rain (M7.2, #125): #night#rain opens at night in the rain, with the street
+// lamps and the car's headlights on and the streaks drawn; the car's cameras keep running; N
+// cycles the time of day and V the rain, and the panel names the condition.
+async function skyChecks() {
+  const { page } = await open(`${base}#expert#night#rain`, 'night and rain');
+  await page.waitForTimeout(4000);
+  const night = await page.evaluate(() => {
+    const a = window.__app, w = a.perception.live.wide;
+    return { sky: { ...a.sky }, text: document.getElementById('st-sky').textContent, calls: a.drawCalls, fps: a.fps, wide: w ? w.done : null };
+  });
+  await page.screenshot({ path: 'shot-night.png' });
+  // The wide camera runs at 0.2–0.5 Hz on a software GPU: wait for its next frame.
+  if (night.wide !== null) await page.waitForFunction((n) => window.__app.perception.live.wide.done > n, night.wide, { timeout: 30000 }).catch(() => {});
+  const wide = await page.evaluate(() => { const w = window.__app.perception.live.wide; return w ? w.done : null; });
+  await page.keyboard.press('n');                                  // night → day
+  const day = await page.evaluate(() => ({ sky: { ...window.__app.sky }, text: document.getElementById('st-sky').textContent }));
+  await page.keyboard.press('v');                                  // rain off
+  await page.keyboard.press('n');                                  // day → dusk
+  const dusk = await page.evaluate(() => ({ sky: { ...window.__app.sky }, text: document.getElementById('st-sky').textContent }));
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: 'shot-dusk.png' });
+  await page.close();
+  if (night.sky.time !== 'night' || !night.sky.rain || night.text !== 'éjjel · eső') fail(`sky: #night#rain gave ${JSON.stringify(night)}`);
+  else if (night.wide !== null && !(wide > night.wide)) fail(`sky: the car's cameras stopped at night (${night.wide} → ${wide})`);
+  else if (day.sky.time !== 'day' || !day.sky.rain || day.text !== 'nappal · eső') fail(`sky: N gave ${JSON.stringify(day)}`);
+  else if (dusk.sky.time !== 'dusk' || dusk.sky.rain || dusk.text !== 'alkony') fail(`sky: V then N gave ${JSON.stringify(dusk)}`);
+  else console.log(`sky: night in the rain, ${night.calls} draw calls, wide camera frames ${night.wide} → ${wide}; N and V switched to "${day.text}", then "${dusk.text}" (screenshots shot-night.png, shot-dusk.png)`);
+}
+
 // The headset cockpit (M7.4, #127), with a stand-in headset (helpers/xr-mock.js): the VR button
 // appears, the session renders the cockpit in both eyes from the session's own frames, the
 // vignette closes while the car accelerates or turns, the reduced speed holds the expert under
@@ -607,9 +661,11 @@ try {
     await laneChecks(page);
     await reverseChecks(page);
     await overrideChecks(page);
+    await bikeChecks(page);
     // Without a headset the VR buttons stay hidden (M7.4).
     if (await page.evaluate(() => !document.getElementById('xr').hidden || window.__app.xr.supported)) fail('xr: VR buttons shown without a headset');
     await page.close();
+    await skyChecks();
     await xrChecks();
 
     // The plain page (M5.6, #95): no cache in a fresh browser, so it loads the weights compiled

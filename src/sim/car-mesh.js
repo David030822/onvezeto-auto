@@ -101,7 +101,7 @@ export function makeWheelGeometry(rand) {
 // reversing lights inside them, amber indicators at the four corners under the light bars. Unlit
 // materials, as the traffic lights' lamps (CLAUDE.md: their colour must not depend on the sun);
 // each is its own small mesh, drawn only while it is on.
-const LAMP_COLORS = { brake: 0xff2a1f, reverse: 0xf4f6ff, indicator: 0xffa21a };
+const LAMP_COLORS = { brake: 0xff2a1f, reverse: 0xf4f6ff, indicator: 0xffa21a, head: 0xfff4d8, tail: 0x9a1810 };
 const BLINK_HZ = 1.5;                  // indicator flashes per second
 
 /** Merged boxes for one kind of lamp, as [x0, y0, z0, x1, y1, z1] in the car's frame. */
@@ -124,7 +124,17 @@ export function makeLamps() {
     reverse: mesh([tail(-0.4, -0.2), tail(0.2, 0.4)], mats.reverse, 'reverse-lamps'),
     left: mesh(corner(-1), mats.indicator, 'indicator-left'),
     right: mesh(corner(1), mats.indicator, 'indicator-right'),
+    // Dusk and night (M7.2): headlights inside the indicators, dim tail lights where the brake
+    // lights are (the brake lights, drawn just behind them, are the bright ones).
+    head: mesh([[front - 0.01, 0.83, -hw + 0.36, front + 0.02, 0.89, -hw + 0.72], [front - 0.01, 0.83, hw - 0.72, front + 0.02, 0.89, hw - 0.36]], mats.head, 'head-lamps'),
+    tail: mesh([tail(-hw + 0.1, -hw + 0.45), tail(hw - 0.45, hw - 0.1)].map((b) => [b[0] + 0.004, b[1], b[2], b[3] + 0.004, b[4], b[5]]), mats.tail, 'tail-lamps'),
   };
+}
+
+/** The lamp boxes of makeLamps merged into one geometry per colour, for the traffic's instances. */
+export function lampGeometries() {
+  const L = makeLamps();
+  return { head: L.head.geometry, tail: L.tail.geometry };
 }
 
 export class CarMesh {
@@ -175,6 +185,9 @@ export class CarMesh {
     L.left.visible = indicator < 0 && on;
     L.right.visible = indicator > 0 && on;
   }
+
+  /** Headlights and tail lights on or off (dusk and night, M7.2). */
+  setHeadlights(on) { this.lamps.head.visible = on; this.lamps.tail.visible = on; }
 
   setWheels(steer, spin) {
     // A pivot rotation of +a about y turns the wheel to the car's left, so right is negative.

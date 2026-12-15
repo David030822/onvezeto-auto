@@ -10,6 +10,7 @@
 //
 // Ground truth (CLAUDE.md rule 1): this is part of the simulator, like the referee.
 import { CAR } from './car-dims.js';
+import { BIKE } from './bike-dims.js';
 import { carCorners } from './obb.js';
 
 export const SOLID = Object.freeze({
@@ -51,7 +52,8 @@ export class SolidWorld {
   addBox(minX, maxX, minZ, maxZ, name) { this.insert({ kind: 'box', minX, maxX, minZ, maxZ, name }); }
   /** A car (Vehicle or object record with x, z, heading at the rear axle). Parked cars too. */
   addCar(obj, name) { this.cars.push({ obj, name }); }
-  addPerson(obj, name) { this.people.push({ obj, name }); }
+  /** A person (record with x, z at the centre); a cyclist (M7.3) with a wider circle. */
+  addPerson(obj, name, r = this.o.person) { this.people.push({ obj, name, r }); }
 
   insert(s) {
     const o = this.o, i = this.statics.length;
@@ -104,7 +106,7 @@ export class SolidWorld {
       for (const p of this.people) {
         const q = p.obj;
         if (Math.abs(q.x - cx) > REACH + 1 || Math.abs(q.z - cz) > REACH + 1) continue;
-        const n = this.circleOut(car, q.x, q.z, o.person);
+        const n = this.circleOut(car, q.x, q.z, p.r);
         if (n) { this.push(car, n, true); this.contact(p.name, car, t); moved = hit = true; }
       }
       const n = this.edgeOut(car);
@@ -228,7 +230,7 @@ export function buildSolidWorld({ city, buildings = [], objects = [], posts = []
   });
   posts.forEach((p, i) => w.addCircle(p.x, p.z, SOLID.post, p.name || `post ${i}`));
   parked.forEach((r, i) => w.addCar(r, `parked ${i}`));
-  for (const a of agents) if (!a.ego) w.addCar(a.vehicle, `car ${a.id}`);
+  for (const a of agents) if (!a.ego) { if (a.bike) w.addPerson(a.record, `bike ${a.id}`, BIKE.radius); else w.addCar(a.vehicle, `car ${a.id}`); }
   people.forEach((p) => w.addPerson(p.record, `person ${p.id}`));
   return w;
 }

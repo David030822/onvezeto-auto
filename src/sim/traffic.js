@@ -12,6 +12,7 @@ import { RoutePlanner } from './route.js';
 import { Vehicle, VEHICLE, STEP, driveAccel } from './vehicle.js';
 import { ExpertDriver } from './expert.js';
 import { CAR, CAR_COLORS as COLORS } from './car-dims.js';
+import { BIKE, BIKE_COLORS } from './bike-dims.js';
 import { carCorners, overlaps } from './obb.js';
 
 /** Intelligent Driver Model (Treiber, Hennecke and Helbing 2000), town-traffic parameters. */
@@ -98,7 +99,7 @@ export class Traffic {
    *   ego car takes part as an obstacle and a junction user; it is driven elsewhere. Red-light runs
    *   (the ego car's too) go to `log` when one is given.
    */
-  constructor(graph, lights, seed, { count = 30, ego = null, log = null, opts = TRAFFIC } = {}) {
+  constructor(graph, lights, seed, { count = 30, bikes = 0, ego = null, log = null, opts = TRAFFIC } = {}) {
     this.graph = graph;
     this.log = log;                                                // events.js, for red-light runs
     this.lights = lights;
@@ -120,6 +121,7 @@ export class Traffic {
     this.busy = new Uint8Array(0);                                 // crossing → someone on it
     this.people = null;
     this.spawn(count, seed, ego);
+    this.spawnBikes(bikes, seed);
   }
 
   makeAgent(id, vehicle, expert, external = false, ego = false) {
@@ -155,6 +157,40 @@ export class Traffic {
       this.agents.push(a);
     }
     this.objects = this.agents.filter((a) => !a.ego).map((a) => a.record);
+  }
+
+  /**
+   * Cyclists (M7.3, #126): agents like the cars, in the same lanes, slots, lights and zebras, but
+   * at BIKE.speed whatever the limit; the cars behind follow them. Their own random stream, so the
+   * cars of a seed stay where they were.
+   */
+  spawnBikes(count, seed) {
+    this.bikes = [];
+    if (!count) return;
+    const rand = rngFor(seed, SALT.traffic + 100);
+    const roads = this.graph.lanes.filter((l) => l.kind === 'road' && l.length > 40);
+    const p = { x: 0, z: 0, heading: 0 };
+    for (let tries = 0, n = 0; n < count && tries < count * 50; tries++) {
+      const lane = roads[Math.floor(rand() * roads.length)];
+      const s = 8 + rand() * (lane.length - 26);
+      if (this.agents.some((a) => a.lane === lane.id && Math.abs(a.laneS - s) < this.o.spawnGap)
+        || this.agents.some((a) => a.expert.route.lanes[0] === lane.id && Math.abs(a.expert.s - s) < this.o.spawnGap)) continue;
+      pointAt(lane, s, p);
+      const vehicle = new Vehicle({ x: p.x, z: p.z, heading: p.heading });
+      const own = mulberry32(Math.floor(rand() * 2 ** 32));
+      const planner = new RoutePlanner(this.graph, seed, { rand: own });
+      const expert = new ExpertDriver(this.graph, planner, { limit: BIKE.speed * (0.85 + 0.15 * own()) });
+      expert.start(planner.next(lane.id, s));
+      const a = this.makeAgent(this.agents.length, vehicle, expert);
+      a.bike = true;
+      a.crank = own() * Math.PI * 2;
+      Object.assign(a.record, { cls: 'bike', h: BIKE.height, r: BIKE.length / 2, length: BIKE.length, width: BIKE.width, color: BIKE_COLORS[Math.floor(own() * BIKE_COLORS.length)] });
+      this.locate(a);
+      this.agents.push(a);
+      n++;
+    }
+    this.objects = this.agents.filter((a) => !a.ego).map((a) => a.record);
+    this.bikes = this.agents.filter((a) => a.bike);
   }
 
   /** Brings an agent's lane, distance along it and front-bumper route distance up to date. */
@@ -435,6 +471,11 @@ export class Traffic {
       if (a.stoppedFree > a.maxStoppedFree) a.maxStoppedFree = a.stoppedFree;
       const rec = a.record;
       rec.x = car.x; rec.z = car.z; rec.heading = car.heading; rec.rot = -car.heading; rec.speed = car.speed;
+      if (a.bike) {
+        // A cyclist's record is the middle of the bicycle; the crank turns with the distance ridden.
+        rec.x += BIKE.centre * Math.cos(car.heading); rec.z += BIKE.centre * Math.sin(car.heading);
+        a.crank += (car.distance - before) * BIKE.cadence * 2 * Math.PI;
+      }
     }
   }
 
@@ -475,14 +516,16 @@ export class Traffic {
   /** Summary for the page and the tests. */
   stats() {
     let moving = 0, maxStopped = 0, maxStoppedFree = 0, minGap = Infinity, distance = 0;
+    let cars = 0;
     for (const a of this.agents) {
       if (a.ego) continue;
+      if (!a.bike) cars++;
       if (a.vehicle.speed > 0.1) moving++;
       maxStopped = Math.max(maxStopped, a.maxStopped);
       maxStoppedFree = Math.max(maxStoppedFree, a.maxStoppedFree);
       minGap = Math.min(minGap, a.minGap);
       distance += a.vehicle.distance;
     }
-    return { cars: this.objects.length, moving, redRuns: this.redRuns, maxStopped, maxStoppedFree, minGap, distance };
+    return { cars, bikes: this.bikes.length, moving, redRuns: this.redRuns, maxStopped, maxStoppedFree, minGap, distance };
   }
 }
