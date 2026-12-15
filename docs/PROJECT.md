@@ -20,7 +20,7 @@ live, from an empty network to a car that drives, and keeps the result in Indexe
 What a visitor can do:
 
 | Key / action | What it does |
-|---|---|
+|-------------------------|---------------------------------------------------------------------------|
 | M | Cycle the driver: expert program → manual → neural network |
 | C | Chase or cockpit view; mouse drag orbits, F / L / R quick views |
 | I | "Amit a mesterséges intelligencia lát": the cameras, the depth image, detections and the top-down grid |
@@ -89,8 +89,8 @@ which is out of scope.
 
 ### 2.3 Perception network (`src/perception/`)
 
-| | |
-|---|---|
+| Item | Perception network |
+|------------------|----------------------------------------------------------------------------------|
 | Input | 16 × 16 window, RGB + depth relative to the window (4 channels) |
 | Layers | conv 3×3, 12 filters → max-pool → conv 3×3, 24 filters → max-pool → dense |
 | Output | softmax over 6 classes: background, car, pedestrian, light red, light yellow, light green |
@@ -112,8 +112,8 @@ which is out of scope.
 
 ### 2.4 Driving network (`src/driving/`)
 
-| | |
-|---|---|
+| Item | Driving network |
+|------------------|----------------------------------------------------------------------------------|
 | Input | the grid, 32 × 32 × 4, plus 12 numbers: speed, posted limit, next turn (one-hot) and its distance, nearest light state (one-hot) and distance, gap to and speed of the car ahead |
 | Layers | conv 8 filters stride 2 → conv 16 filters stride 2 → concat the 12 numbers → dense 32 → dense 2 |
 | Output | steering (−1…1 of full lock) and target speed (m/s ÷ 20) |
@@ -160,9 +160,109 @@ which is compiled into the bundle (210 KB for both networks). A retrain in the p
 IndexedDB under a versioned key; a set with another version or shape is ignored and the bundled
 weights are used.
 
-## 3. Development process
+## 3. The code
 
-### 3.1 How the work was organised
+### 3.1 Stack
+
+| Part | Choice | Why |
+|---------------|----------------------------------------|---------------------------------------------|
+| Language | Plain JavaScript ES modules, no TypeScript, no framework | Runs in the browser, in Web Workers and in Node unchanged |
+| 3D | `three` (the only runtime dependency) | Rendering, cameras, instanced meshes |
+| Neural networks | Our own layer library in `src/nn/` | No ML library and no outside weights, by rule |
+| Build | `esbuild`, one bundle `dist/app.js` plus `dist/index.html` | Opens by double-click from `file://`; workers are inlined as source strings |
+| Tests | `node:test` for unit tests, Playwright with headless Chromium for the page | The same code paths as the page, run headless |
+| Randomness | `mulberry32`, seeded everywhere | Every city, dataset and training run is reproducible |
+
+About 11,700 lines of JavaScript in `src/` and 43 test files.
+
+### 3.2 Folder structure
+
+| Folder | Lines | What is in it | Side of the rule |
+|------------------|--------:|-------------------------------------------------|------------------------|
+| `src/main.js` | 1,970 | Page start-up, phase state machine (`load`, `train`, `run`), the frame loop, wiring of every part | Both: it hands the AI only what the rule allows |
+| `src/nn/` | 490 | `Network`, layers (`Conv`, `MaxPool`, `Dense`, `Concat`), losses (softmax cross-entropy, Huber), SGD with momentum, save and load | AI |
+| `src/sensors/` | 490 | RGB-D camera, the rig that captures one camera per frame with asynchronous read-back, back-projection of pixels | AI |
+| `src/perception/` | 690 | Perception network, windows and patches, detection, tracker, top-down grid, the worker and its runner | AI |
+| `src/driving/` | 350 | Driving network, its input vector, the worker and its runner, shadow mode | AI |
+| `src/safety/` | 780 | Safety layer (path sweep, speed cap, braking), lane-departure nudge | AI |
+| `src/world/` | 1,650 | City generator, roads, lane graph, markings, buildings, parks, signs | Simulator (ground truth) |
+| `src/sim/` | 2,770 | Car physics, car and pedestrian meshes, traffic (IDM), pedestrians, lights, route planner, expert driver, collisions, fast-forward harness, bad-driver scenes | Simulator (ground truth) |
+| `src/truth/` | 300 | Which objects a camera sees, window labels, scoring | Simulator (ground truth) |
+| `src/train/` | 670 | Dataset collection, demonstrations, training loops, weight cache in IndexedDB | The one place both sides meet |
+| `src/weights/` | (data) | `bundled.js`, the weights from `npm run pretrain` | Data |
+| `src/ui/` | 1,010 | HUD, minimap, "what the AI sees" panel, cameras, keyboard and gamepad, guardian log, rear view | UI |
+| `test/` | 43 files | Unit tests per module, the import-boundary test, the headless browser test | |
+| `tools/` | | `pretrain`, `drive-eval`, `bad-driver`, perception lab | Headless runs of the page |
+
+### 3.3 One frame of the page
+
+`loop()` in `src/main.js` runs once per display frame:
+
+1. The car moves one step: whoever drives (expert, person or network) gives steering and a
+   target speed or pedals, the safety layer may cap them, and the bicycle model integrates.
+2. Traffic, pedestrians and lights advance; the main view is rendered.
+3. The sensor rig renders one of the car's cameras (each camera in turn, 10 Hz each) and collects
+   the image read back from the previous frame.
+4. A new camera image goes to that camera's perception worker. Detections come back a frame or
+   two later and feed the tracker.
+5. A new wide image is also painted into the top-down grid, with the confirmed tracks on it.
+   The safety layer reads the same grid and tracks.
+6. The grid plus the 12 numbers from `driving/inputs.js` go to the driving worker. Its answer
+   (steering, target speed) is what the car follows until the next one arrives.
+7. The HUD boxes, the AI panel and the minimap are drawn.
+
+Nothing in this loop allocates memory: vectors and typed arrays are created once and reused.
+
+### 3.4 How the neural networks plug in
+
+- **One library, two networks.** A network is a spec: input shape, a list of layers and a
+  head. `perception/net.js` and `driving/net.js` each hold one spec and nothing else:
+
+  ```
+  { input: [32, 32, 4], extras: 12,
+    layers: [
+      { type: 'conv', filters: 8, stride: 2 },
+      { type: 'conv', filters: 16, stride: 2 },
+      { type: 'concat' },
+      { type: 'dense', units: 32 },
+      { type: 'dense', units: 2 } ],
+    head: { type: 'huber', delta: 0.5 } }
+  ```
+
+  `Network` builds the layers, runs `forward`, `backward` and the SGD step, and saves the
+  weights as rounded numbers with their shapes so a stale set is rejected.
+- **Workers.** `build.mjs` bundles `perception/worker.js` and `driving/worker.js` on their own
+  and inlines them as strings; the page starts them from a Blob URL, the only way that works from
+  `file://`. A runner class (`PerceptionRunner`, `DrivingRunner`) owns each worker. Buffers are
+  transferred, not copied, and a frame that arrives while the worker is busy is skipped rather
+  than queued, so an answer is never more than one frame old.
+- **Inputs arrive as arguments.** The networks never import the simulator. `main.js` passes them
+  the camera frames, the car's own speed and pose, and from the sat-nav the next turn, the posted
+  limit and the next signalled stop line. `test/boundary.test.js` fails the build if
+  `perception/`, `driving/` or `safety/` import anything else.
+- **Training path.** `train/perception.js` renders views and asks `truth/` for labels;
+  `train/demos.js` records the expert through the car's own cameras; `train/driving.js` trains
+  and runs the DAgger round. Training runs in the same workers. `train/cache.js` stores the result
+  in IndexedDB; `tools/pretrain.mjs` runs the whole thing headless and writes
+  `src/weights/bundled.js`.
+
+### 3.5 Build, tests and tools
+
+- `npm run build` writes `dist/index.html` and `dist/app.js` (about 1 MB with the weights).
+  `npm run dev` rebuilds on save and serves the page.
+- `npm test` runs the Node unit tests: gradient checks of every layer, the library against the
+  drone's `TinyCNN`, city seeds and lane reachability, traffic soak, tracker, safety stops,
+  weight cache, and the import boundary.
+- `npm run test:browser` opens the built page in headless Chromium and drives it through its hash
+  options (`#train-quick`, `#drive-quick`, `#perception-quick`, …), checking `window.__app`.
+- `npm run sim` runs the whole city in Node at about 230× real time; `tools/` holds the headless
+  exit runs (`drive-eval`, `bad-driver`) and `pretrain`.
+- GitHub Actions run the unit tests and the browser test on each pull request, and a Pages
+  workflow publishes the built page.
+
+## 4. Development process
+
+### 4.1 How the work was organised
 
 - **Plan first.** `PLAN.md` was written before any code: goal, architecture, budgets, eight
   milestones each with an exit criterion that is a number from a test run, risks, open questions.
@@ -181,10 +281,10 @@ weights are used.
 - **AI-assisted.** The code was written with Claude Code sessions working from the plan and the
   issues; design decisions, test rounds on the demo Mac and merges were David's.
 
-### 3.2 Timeline
+### 4.2 Timeline
 
 | Milestone | Dates | What it delivered | Exit result |
-|---|---|---|---|
+|----------------|----------|----------------------------------------|----------------------------------|
 | Planning | Dec 7–9 | `PLAN.md`, Node baseline of the drone CNN, open questions decided | — |
 | M0 Skeleton | Dec 9–11 | Build, dev server, noise, layer library, RGB-D camera, tests, `#bench` | Gradient checks pass; Mac benchmark recorded |
 | M1 City | Dec 11 | Street grid, lane graph, markings, buildings, parks, minimap | 5 seeds, all lanes reachable; 120 fps, 8 draw calls |
@@ -195,7 +295,7 @@ weights are used.
 | M6 Manual + guardian | Dec 14 | Guardian, signalled junctions, HUD log, lane nudge, shadow mode, gamepad, rear camera, lamps, free driving, destinations | Red light 0/50 and stopped car 0/50 collisions; crossing pedestrian 20/50; **2 of 3 scenes met** |
 | M7 Polish | Dec 14–15 | Red-light stalls fixed, cyclists, dusk / night / rain, WebXR cockpit, GitHub Pages demo | Default page ~265 s: rescues 17 → 3; cyclists 30 min × 6 seeds, 0 collisions |
 
-### 3.3 Problems worth remembering
+### 4.3 Problems worth remembering
 
 - **Depth made the detector.** Colour-only windows recalled 55% of cars on tracks; adding depth
   relative to the window as a fourth channel lifted it to 85%, more cars per view to 87%.
@@ -215,10 +315,10 @@ weights are used.
   tracked, including misreads, and held for 40 s. Reading lights only at the map's signalled lines
   fixed it (M7.1).
 
-## 4. Results
+## 5. Results
 
 | Measure | Value | Source |
-|---|---|---|
+|------------------------------|---------------------------------------------|-------------------------|
 | Expert in full traffic, 30 min × 6 seeds | 0 collisions, 0 red runs | M3, `npm run sim` |
 | Perception, tracked within 30 m | cars 89.3%, pedestrians 93.5%, light state 61.6% | M4, `#perception` |
 | DAgger, 3 seeds × 180 s in traffic | rescues 54 → 23, collisions 13 → 4 | M5.4, `#dagger` |
@@ -239,7 +339,7 @@ What the exit numbers say:
   the 20 pedestrian collisions it was already braking fully, but too late (12–47 km/h at contact):
   a person entering the lane close ahead is seen later than a stopped car.
 
-## 5. Running it
+## 6. Running it
 
 ```
 npm install
@@ -247,15 +347,15 @@ npm run build          # dist/index.html, opens by double-click
 npm run dev            # watch and serve on http://localhost:8000
 npm test               # Node unit tests
 npm run test:browser   # headless Chromium
-npm run sim            # the whole city fast-forwarded, the M3 exit run
-npm run pretrain       # full training headless, writes the bundled weights
+npm run sim            # whole city fast-forwarded (M3 exit)
+npm run pretrain       # full training, writes bundled weights
 npm run drive-eval     # the M5 exit run
 npm run bad-driver     # the M6 exit run
 ```
 
 `CLAUDE.md` lists every hash option.
 
-## 6. Limits and next steps
+## 7. Limits and next steps
 
 - Depth comes from the simulator, not estimated from pixels.
 - Traffic-light reading within 30 m is the weak point; the map-assisted guardian covers it.
@@ -280,7 +380,7 @@ npm run bad-driver     # the M6 exit run
   - **Hosted demo.** A GitHub Pages workflow; https://david030822.github.io/onvezeto-auto/ once
     Pages is turned on.
 
-## 7. Course links
+## 8. Course links
 
 Perlin noise and fBm (districts, building heights), fractal trees (parks and street trees), the
 car simulator as a type of VR (bicycle-model car, cockpit view), forward kinematics and joint
