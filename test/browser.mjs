@@ -17,6 +17,7 @@ import { join, extname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
+import { installXrMock } from './helpers/xr-mock.js';
 
 const mode = process.argv[2] || 'run';
 const DIST = resolve('dist');
@@ -294,6 +295,10 @@ async function gamepadChecks(page) {
   const during = await page.evaluate(() => window.__app.gamepad());
   // Shadow mode (M6.5, #108): with the networks loaded, the driving network answered alongside
   // at the grid rate and its answers were compared with the pad's driving; without them, none.
+  // The grid comes with the wide camera, which a software GPU runs at 0.2–0.5 Hz, so with the
+  // networks the check waits (trigger held) for the first answer.
+  await page.waitForFunction(() => !(window.__app.weights && window.__app.weights.source !== 'none') || window.__app.shadow().samples > 0,
+    null, { timeout: 30000 }).catch(() => {});
   const sh = await page.evaluate(() => ({ s: window.__app.shadow(), nets: !!(window.__app.weights && window.__app.weights.source !== 'none') }));
   if (sh.nets ? !(sh.s.samples > 0) : sh.s.samples !== 0) fail(`shadow: ${JSON.stringify(sh.s)} with networks ${sh.nets}`);
   else console.log(`shadow: ${sh.s.samples} answers compared (networks loaded: ${sh.nets}), steering difference ${sh.s.steerMae}, speed difference ${sh.s.speedMae} m/s, ${sh.s.disagreements} disagreements`);
@@ -421,6 +426,11 @@ async function overrideChecks(page) {
   await page.waitForFunction(() => Math.abs(window.__app.car.speed) < 0.05, null, { timeout: 60000 }).catch(() => {});
   await page.keyboard.up('ArrowDown');
   const free = await page.evaluate(() => ({ manual: window.__app.safety.manual, x: window.__app.car.x, z: window.__app.car.z }));
+  // The guardian sees the car ahead through the wide camera's grid. On a slow CI runner that
+  // camera delivers a frame every ten seconds or so, so wait for two fresh frames from where the
+  // car now stands before the throttle goes down, or the guardian acts on a grid from metres back.
+  const wf = await page.evaluate(() => window.__app.sensors.wide.frame);
+  await page.waitForFunction((n) => window.__app.sensors.wide.frame >= n + 2, wf, { timeout: 60000 }).catch(() => {});
   await page.keyboard.press('o');
   const off = await page.evaluate(() => window.__app.override);
   await page.keyboard.down('ArrowUp');
@@ -432,6 +442,114 @@ async function overrideChecks(page) {
   else if (free.manual !== before.manual) fail(`override: the guardian intervened ${free.manual - before.manual} time(s) in free driving`);
   else if (off || !held) fail(`override: after O again the guardian did not act (override ${off}, intervened ${held})`);
   else console.log(`override: O let the car drive to ${gap.toFixed(1)} m behind a broken-down car with no intervention; O again and the guardian acted`);
+}
+
+// A cyclist ahead (M7.3, #126): the same scene as the guardian's, with a bicycle stopped in the
+// lane 30 m ahead instead of a car. The throttle held, the guardian stops the car short of it
+// and nothing is hit. Run after the override check, with the car driven by hand.
+async function bikeChecks(page) {
+  const before = await page.evaluate(() => {
+    const a = window.__app;
+    return { pick: a.stopCarAhead(30, true), driver: a.driver,
+      collisions: a.events.counts.collision, manual: a.safety.manual, x: a.car.x, z: a.car.z };
+  });
+  if (before.driver !== 'manual' || !before.pick) { fail(`cyclist: driver ${before.driver}, scene ${JSON.stringify(before.pick)}`); return; }
+  await page.keyboard.down('ArrowUp');
+  const stopped = await page.waitForFunction(([x, z, n]) => {
+    const a = window.__app, c = a.car;
+    return Math.hypot(c.x - x, c.z - z) > 3 && Math.abs(c.speed) < 0.05 && a.safety.manual > n;
+  }, [before.x, before.z, before.manual], { timeout: 180000 }).then(() => true, () => false);
+  await page.waitForTimeout(2000);                                  // the key still held
+  const after = await page.evaluate(() => ({ car: { ...window.__app.car }, collisions: window.__app.events.counts.collision,
+    manual: window.__app.safety.manual, last: window.__app.events.list.filter((e) => e.type === 'safety').slice(-1)[0] }));
+  await page.keyboard.up('ArrowUp');
+  const gap = Math.hypot(before.pick.x - after.car.x, before.pick.z - after.car.z);
+  if (!stopped) fail(`cyclist: with the throttle held the car did not stop with an intervention (${JSON.stringify(after)})`);
+  else if (after.collisions !== before.collisions) fail(`cyclist: ${after.collisions - before.collisions} collision(s)`);
+  else console.log(`cyclist: full throttle at a bicycle stopped 30 m ahead, the car stood ${gap.toFixed(1)} m from it (${after.last && after.last.cause}), no collision`);
+}
+
+// Time of day and rain (M7.2, #125): #night#rain opens at night in the rain, with the street
+// lamps and the car's headlights on and the streaks drawn; the car's cameras keep running; N
+// cycles the time of day and V the rain, and the panel names the condition.
+async function skyChecks() {
+  const { page } = await open(`${base}#expert#night#rain`, 'night and rain');
+  await page.waitForTimeout(4000);
+  const night = await page.evaluate(() => {
+    const a = window.__app, w = a.perception.live.wide;
+    return { sky: { ...a.sky }, text: document.getElementById('st-sky').textContent, calls: a.drawCalls, fps: a.fps, wide: w ? w.done : null };
+  });
+  await page.screenshot({ path: 'shot-night.png' });
+  // The wide camera runs at 0.2–0.5 Hz on a software GPU: wait for its next frame.
+  if (night.wide !== null) await page.waitForFunction((n) => window.__app.perception.live.wide.done > n, night.wide, { timeout: 30000 }).catch(() => {});
+  const wide = await page.evaluate(() => { const w = window.__app.perception.live.wide; return w ? w.done : null; });
+  await page.keyboard.press('n');                                  // night → day
+  const day = await page.evaluate(() => ({ sky: { ...window.__app.sky }, text: document.getElementById('st-sky').textContent }));
+  await page.keyboard.press('v');                                  // rain off
+  await page.keyboard.press('n');                                  // day → dusk
+  const dusk = await page.evaluate(() => ({ sky: { ...window.__app.sky }, text: document.getElementById('st-sky').textContent }));
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: 'shot-dusk.png' });
+  await page.close();
+  if (night.sky.time !== 'night' || !night.sky.rain || night.text !== 'éjjel · eső') fail(`sky: #night#rain gave ${JSON.stringify(night)}`);
+  else if (night.wide !== null && !(wide > night.wide)) fail(`sky: the car's cameras stopped at night (${night.wide} → ${wide})`);
+  else if (day.sky.time !== 'day' || !day.sky.rain || day.text !== 'nappal · eső') fail(`sky: N gave ${JSON.stringify(day)}`);
+  else if (dusk.sky.time !== 'dusk' || dusk.sky.rain || dusk.text !== 'alkony') fail(`sky: V then N gave ${JSON.stringify(dusk)}`);
+  else console.log(`sky: night in the rain, ${night.calls} draw calls, wide camera frames ${night.wide} → ${wide}; N and V switched to "${day.text}", then "${dusk.text}" (screenshots shot-night.png, shot-dusk.png)`);
+}
+
+// The headset cockpit (M7.4, #127), with a stand-in headset (helpers/xr-mock.js): the VR button
+// appears, the session renders the cockpit in both eyes from the session's own frames, the
+// vignette closes while the car accelerates or turns, the reduced speed holds the expert under
+// 30 km/h, the car's cameras keep running, and leaving gives the page its window loop back.
+async function xrChecks() {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 760 }, deviceScaleFactor: 1 });
+  const errors = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text().slice(0, 300)); });
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
+  await page.addInitScript(installXrMock);
+  await page.goto(`${base}#expert`);
+  const ready = await page.waitForFunction(() => window.__app && window.__app.phase === 'run' && window.__app.xr.supported, null, { timeout: TIMEOUT, polling: 1000 }).then(() => true, () => false);
+  if (!ready) { fail('xr: no run phase with the VR button'); await page.close(); return; }
+  const shown = await page.evaluate(() => [!document.getElementById('xr').hidden, !document.getElementById('xr-slow').hidden]);
+  const wide0 = await page.evaluate(() => { const w = window.__app.perception.live.wide; return w ? w.done : 0; });
+  // The button's own click handler (as for leaving below): with the web fonts blocked the panel
+  // runs taller and the button can sit below the 760 px test window.
+  await page.evaluate(() => document.getElementById('xr').click());
+  const started = await page.waitForFunction(() => window.__app.xr.frames > 10, null, { timeout: 60000 }).then(() => true, () => false);
+  let vmax = 0, vmin = 1, vtop = 0, ytop = 0, speedTop = 0;
+  const t0 = Date.now();
+  while (started && Date.now() - t0 < 40000) {
+    const r = await page.evaluate(() => ({ ...window.__app.xr, v: window.__app.car.speed, t: window.__app.lights.t }));
+    vmax = Math.max(vmax, r.vignette); vmin = Math.min(vmin, r.vignette);
+    vtop = Math.max(vtop, Math.abs(r.accel)); ytop = Math.max(ytop, Math.abs(r.yawRate));
+    if (r.t > 8) speedTop = Math.max(speedTop, r.v * 3.6);   // after the car has slowed to the cap
+    await page.waitForTimeout(250);
+  }
+  const during = await page.evaluate(() => ({ xr: { ...window.__app.xr }, view: window.__app.viewMode,
+    wide: window.__app.perception.live.wide ? window.__app.perception.live.wide.done : 0, mock: window.__xrMock.session.frames }));
+  await page.screenshot({ path: 'shot-xr.png' });
+  // The button's own click handler, without Playwright's scroll-into-view: under load the
+  // panel's stats can push it past the bottom of the 760 px test window.
+  await page.evaluate(() => document.getElementById('xr').click());
+  const ended = await page.evaluate(() => ({ ...window.__app.xr }));
+  const f0 = await page.evaluate(() => window.__app.frameCount);
+  const resumed = await page.waitForFunction((n) => window.__app.frameCount > n + 5, f0, { timeout: 30000 }).then(() => true, () => false);
+  const after = await page.evaluate(() => ({ view: window.__app.viewMode, button: document.getElementById('xr').textContent }));
+  await page.close();
+  const real = errors.filter((e) => !/ERR_FAILED|net::/.test(e));          // blocked font requests, as in open()
+  if (real.length) fail(`xr: errors ${JSON.stringify(real.slice(0, 3))}`);
+  else if (!shown[0] || !shown[1]) fail(`xr: buttons shown ${JSON.stringify(shown)}`);
+  else if (!started || during.view !== 'cockpit' || !during.xr.presenting) fail(`xr: the session did not render (${JSON.stringify(during)})`);
+  else if (Math.abs(during.mock - during.xr.frames) > 3) fail(`xr: ${during.xr.frames} page frames for ${during.mock} headset frames`);
+  else if (!(vmax > 0.2) || !(vmin < 0.05)) fail(`xr: the vignette did not follow the motion (from ${vmin} to ${vmax}; acceleration up to ${vtop}, yaw rate up to ${ytop})`);
+  else if (during.xr.limit !== 30 || speedTop > 31) fail(`xr: reduced speed ${during.xr.limit} km/h, the car went ${speedTop.toFixed(1)} km/h`);
+  else if (wide0 > 0 && !(during.wide > wide0)) fail(`xr: the car's cameras stopped in VR (${wide0} → ${during.wide})`);
+  else if (ended.presenting || !resumed || after.view !== 'chase' || after.button !== 'VR') fail(`xr: leaving VR ${JSON.stringify({ ended, resumed, after })}`);
+  else console.log(`xr: the cockpit rendered ${during.xr.frames} headset frames in both eyes; the vignette ran from ${vmin.toFixed(2)} to ${vmax.toFixed(2)} ` +
+    `(acceleration up to ${vtop.toFixed(1)} m/s², yaw rate up to ${ytop.toFixed(2)} rad/s); top speed ${speedTop.toFixed(1)} km/h under the 30 km/h comfort cap; ` +
+    `wide camera frames ${wide0} → ${during.wide}; leaving VR gave the window loop back (screenshot shot-xr.png)`);
 }
 
 // A destination on the map (M6.9): a click on the minimap drops a pin on the nearest road lane;
@@ -543,7 +661,12 @@ try {
     await laneChecks(page);
     await reverseChecks(page);
     await overrideChecks(page);
+    await bikeChecks(page);
+    // Without a headset the VR buttons stay hidden (M7.4).
+    if (await page.evaluate(() => !document.getElementById('xr').hidden || window.__app.xr.supported)) fail('xr: VR buttons shown without a headset');
     await page.close();
+    await skyChecks();
+    await xrChecks();
 
     // The plain page (M5.6, #95): no cache in a fresh browser, so it loads the weights compiled
     // into the bundle and the network drives at once, without training.

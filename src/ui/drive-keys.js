@@ -23,11 +23,14 @@ export class DriveKeys {
     this.active = false;              // set by main.js while the keys drive the car (Shift is the
                                       // free camera's "faster" key, so it must not shift then)
     this._shift = 0;                  // selector moves asked for since the last update()
+    this._shiftBraked = false;        // the brake was held at one of those presses
     this.lastKeyAt = 0;               // performance.now() of the last key press (the gamepad gives way to keys)
     window.addEventListener('keydown', (e) => {
       this.lastKeyAt = performance.now();
-      if (this.active && !e.repeat && e.key === 'Shift') this._shift++;
-      else if (this.active && !e.repeat && (e.key === 'Meta' || e.key === 'Control')) this._shift--;
+      // Whether the brake is held is taken at the press, not at the next frame: on a slow frame
+      // the brake may be let go before update() runs, which would refuse R or D.
+      if (this.active && !e.repeat && e.key === 'Shift') { this._shift++; this._shiftBraked ||= this.held(KEYS.down); }
+      else if (this.active && !e.repeat && (e.key === 'Meta' || e.key === 'Control')) { this._shift--; this._shiftBraked ||= this.held(KEYS.down); }
       this.keys.add(e.key.toLowerCase());
     });
     window.addEventListener('keyup', (e) => {
@@ -64,7 +67,7 @@ export class DriveKeys {
   /** Controls for the vehicle model at the given speed (m/s) and vehicle parameters. */
   update(speed, params) {
     const c = this.controls;
-    if (this._shift) { this.shift(this._shift, speed); this._shift = 0; }
+    if (this._shift) { this.shift(this._shift, speed, this._shiftBraked || this.held(KEYS.down)); this._shift = 0; this._shiftBraked = false; }
     const up = this.held(KEYS.up), down = this.held(KEYS.down);
     // ↑ drives in the selected direction, ↓ brakes. N coasts. A car rolling against the selected
     // direction (D while it still rolls back after backing out of a crash, #66) is braked by

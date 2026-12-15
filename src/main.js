@@ -6,16 +6,19 @@
 import * as THREE from 'three';
 import { createPlaceholderWorld } from './world/placeholder.js';
 import { createCityWorld } from './world/city-world.js';
+import { applySky, Rain, RAIN_LAYER, TIMES, TIME_NAMES } from './world/sky.js';
 import { runBench, showBench } from './bench/page.js';
 import { runFps, showFps } from './bench/fps.js';
 import { FreeCamera } from './ui/freecam.js';
 import { CarMesh, CAR } from './sim/car-mesh.js';
-import { nearestLane, pointAt } from './world/lanes.js';
+import { nearestLane, pointAt, SPEED_LIMIT } from './world/lanes.js';
 import { rngFor, SALT } from './world/city.js';
 import { makeSolidMaterial } from './world/geometry.js';
 import { Minimap } from './ui/minimap.js';
 import { Vehicle, STEP, VEHICLE, SpeedController } from './sim/vehicle.js';
 import { ChaseCamera, CockpitCamera } from './ui/carcam.js';
+import { XRCockpit } from './ui/xr.js';
+import { COMFORT } from './ui/comfort.js';
 import { DriveKeys } from './ui/drive-keys.js';
 import { GamepadInput } from './ui/gamepad.js';
 import { RoutePlanner, nextTurn, limitAt, routePoint, planRoute } from './sim/route.js';
@@ -27,6 +30,8 @@ import { layoutSigns } from './world/signs.js';
 import { buildSignMeshes } from './world/signs-mesh.js';
 import { Traffic } from './sim/traffic.js';
 import { TrafficMesh } from './sim/traffic-mesh.js';
+import { BikeMesh } from './sim/bike-mesh.js';
+import { BIKE } from './sim/bike-dims.js';
 import { Pedestrians } from './sim/pedestrians.js';
 import { PedestrianMesh } from './sim/pedestrian-mesh.js';
 import { EventLog } from './sim/events.js';
@@ -83,6 +88,10 @@ const GUARD_LIMITER = !/nolimiter/.test(hash);          // the guardian's speed 
 const LANE_KEEP_ON = !/nolanekeep/.test(hash);          // the lane-departure nudge under a person (M6.4); #nolanekeep turns it off
 const GUARD_SIGNALS = !/nosignals/.test(hash);          // signalled junctions from the sat-nav (M6.2); #nosignals turns them off
 const TAKEOVER_ON = !/notakeover/.test(hash);            // the safety driver who steers the network back (M6.9); #notakeover: rescues only
+const NET_MAPPED = !/netunmapped/.test(hash);            // the network's safety layer reads lights through the map (M7.1); #netunmapped: any red
+// Time of day and rain (M7.2): #dusk, #night, #rain; N cycles the time of day, V turns rain on and off.
+const TIME0 = /night/.test(hash) ? 'night' : /dusk/.test(hash) ? 'dusk' : 'day';
+const RAIN0 = /rain/.test(hash);
 const SCORE = /perception/.test(hash);                  // the M4 exit run: train, then score perception while driving (#77)
 const DUMP = /dump/.test(hash);                          // keep raw views and frames for offline tuning (tools/perception-dump.mjs, tools/perception-lab.mjs)
 const SCORE_STORED = /stored/.test(hash);                   // with #perception: score the stored (bundled or cached) weights, no training
@@ -111,7 +120,10 @@ const BAD_RUN = /(^#|[#-])bad(\d+|-|$)/.test(hash);
 const BAD_SCENES = BAD.scenes.filter((sc) => new RegExp(`[#-]${sc}($|-)`).test(hash));
 const BAD_COUNT = Number((hash.match(/bad(\d+)/) || [])[1]) || (QUICK ? 3 : 50);
 const BAD_FROM = Number((hash.match(/from(\d+)/) || [])[1]) || 0;   // first run index, so a scene's runs can be split over pages
-const EVAL = /eval/.test(hash);                     // start with the expert at the wheel even with stored weights
+const EVAL = /eval/.test(hash);
+// Cyclists (M7.3, #126): #bikes8 (8 by default on the page; none in the training and exit runs,
+// so their numbers stay comparable; #bikes0 for none).
+const BIKES = Number((hash.match(/bikes(\d+)/) || [])[1] ?? (TRAIN || SCORE || DATASET_RUN || DEMOS_RUN || DRIVE_RUN || DAGGER_RUN || BAD_RUN || EVAL ? 0 : 8));                     // start with the expert at the wheel even with stored weights
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
@@ -131,6 +143,10 @@ const freecam = new FreeCamera(camera, canvas);
 const minimap = new Minimap($('minimap'));
 const chase = new ChaseCamera(camera);
 const cockpit = new CockpitCamera(camera);
+// The headset cockpit (M7.4): only when the browser offers immersive VR; otherwise the page is
+// unchanged. While it presents, the session drives the frame loop instead of the window.
+const xrCockpit = new XRCockpit(renderer, scene, { onStart: xrStarted, onEnd: xrEnded });
+let viewBeforeXr = 'chase', speedCap = Infinity;
 const driveKeys = new DriveKeys();
 // A gamepad (M6.6) drives next to the keys: whichever was touched last. Its buttons do what the
 // gear keys, M, C and I do.
@@ -160,7 +176,7 @@ function loadWorld(newSeed, create = (sd) => createCityWorld(sd, { showLanes: LA
 }
 
 function resize() {
-  if (state.phase === 'fps') return;                    // fixed 1080p while measuring
+  if (state.phase === 'fps' || renderer.xr.isPresenting) return;   // fixed 1080p while measuring; the headset sets its own size
   const w = canvas.clientWidth, h = canvas.clientHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
@@ -196,9 +212,9 @@ const VIEW_NAMES = { chase: 'követő', cockpit: 'vezetőülés', free: 'szabad'
 // front or the sides.
 const ORBIT_HINT = 'egérhúzás: körbejárás · F/L/R: elölről / balra / jobbra';
 const HINTS = {
-  expert: 'Az autó magát vezeti · térkép: kattints egy célért · M: kézi vezetés · O: szabad vezetés · C: nézet · I: MI nézet · K: sávok',
-  net: 'A neurális háló vezet · térkép: kattints egy célért · M: szakértő · O: szabad vezetés · C: nézet · I: MI nézet · K: sávok',
-  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · Q / E vagy [ / ]: index · O: szabad vezetés · M: önvezetés · C: nézet · I: MI nézet · K: sávok',
+  expert: 'Az autó magát vezeti · térkép: kattints egy célért · M: kézi vezetés · O: szabad vezetés · N: napszak · V: eső · C: nézet · I: MI nézet · K: sávok',
+  net: 'A neurális háló vezet · térkép: kattints egy célért · M: szakértő · O: szabad vezetés · N: napszak · V: eső · C: nézet · I: MI nézet · K: sávok',
+  manual: '↑/W: gáz · ↓/S: fék · Shift / Cmd: fokozat fel / le (R · N · D) · ←/→ vagy A/D: kormány · Q / E vagy [ / ]: index · O: szabad vezetés · M: önvezetés · N: napszak · V: eső · C: nézet · I: MI nézet · K: sávok',
   free: 'W/A/S/D: mozgás · egérhúzás: nézelődés · Q/E vagy görgő: magasság · Shift: gyorsabban · C: nézet · M: kézi/önvezetés · I: MI nézet · K: sávok',
 };
 state.gamepad = () => ({ connected: gamepad.connected, active: gamepad.active, steer: gamepad.steer, throttle: gamepad.throttle, brake: gamepad.brake });
@@ -263,6 +279,8 @@ freecam.onKey = (k, code) => {
   if (side && state.phase === 'run' && state.driver === 'manual' && state.viewMode !== 'free') setIndicator(side);
   if (k === 'c' && state.phase === 'run') setView(VIEWS[(VIEWS.indexOf(state.viewMode) + 1) % VIEWS.length]);
   if (k === 'i' && state.phase === 'run') setAiPanel(!state.aiPanel.open);
+  if (k === 'n' && state.phase === 'run') setSky(TIMES[(TIMES.indexOf(state.sky.time) + 1) % TIMES.length], state.sky.rain);
+  if (k === 'v' && state.phase === 'run') setSky(state.sky.time, !state.sky.rain);
   // O: free driving (M6.9); from self-driving it takes the wheel too.
   if (k === 'o' && state.phase === 'run') {
     if (!override && state.driver !== 'manual') { override = true; setDriver('manual'); setOverride(true); } else setOverride(!override);
@@ -315,6 +333,7 @@ function stepCar(dt) {
   }
   if (people) peopleMesh.update(people.people);
   if (trafficMesh) trafficMesh.update(traffic ? traffic.agents : [], world.parked);
+  if (bikeMesh) bikeMesh.update(traffic.bikes);
   car.setPose(vehicle.x, vehicle.z, vehicle.heading);
   car.setWheels(vehicle.steer, spin);
   carLamps();
@@ -386,12 +405,12 @@ state.placeCar = (x, z, heading) => {
 };
 // A car broken down in its lane, with the ego car placed `gap` m behind it in the same lane and
 // nothing in between (the guardian's tests, M6.1). Ground truth picks the scene; the car's
-// cameras see it like any other.
-state.stopCarAhead = (gap = 30) => {
+// cameras see it like any other. With bike = true it is a cyclist stopped in the lane (M7.3).
+state.stopCarAhead = (gap = 30, bike = false) => {
   if (!traffic) return null;
   const p = { x: 0, z: 0, heading: 0 };
   for (const a of traffic.agents) {
-    if (a.ego || a.broken || a.lane < 0) continue;
+    if (a.ego || !a.bike !== !bike || a.broken || a.lane < 0) continue;
     const lane = world.lanes.lanes[a.lane];
     if (lane.kind !== 'road' || a.laneS < gap + 3) continue;
     if (signalMap && signalMap[a.lane]) continue;            // not before a signalled line: the car must stop for the car (M6.2)
@@ -400,7 +419,7 @@ state.stopCarAhead = (gap = 30) => {
     a.vehicle.speed = 0;                                   // standing at once, where it was
     pointAt(lane, a.laneS - gap, p);
     state.placeCar(p.x, p.z, p.heading);
-    return { id: a.id, x: a.vehicle.x, z: a.vehicle.z, heading: a.vehicle.heading };
+    return { id: a.id, x: a.vehicle.x, z: a.vehicle.z, heading: a.vehicle.heading, bike };
   }
   return null;
 };        // the car waits while you look around
@@ -410,7 +429,7 @@ state.stopCarBehind = (gap = 12) => {
   if (!traffic) return null;
   const p = { x: 0, z: 0, heading: 0 };
   for (const a of traffic.agents) {
-    if (a.ego || a.broken || a.lane < 0) continue;
+    if (a.ego || a.bike || a.broken || a.lane < 0) continue;
     const lane = world.lanes.lanes[a.lane];
     if (lane.kind !== 'road' || a.laneS + gap + 10 > lane.length || a.laneS < 3) continue;
     if (traffic.agents.some((b) => b !== a && b.lane === a.lane && b.laneS > a.laneS - 8 && b.laneS < a.laneS + gap + 12)) continue;
@@ -458,7 +477,9 @@ function netControls() {
   // The car being put back on the route, a jump David saw as the car going forward and then back,
   // is left for a car stuck or still drifting away under the safety driver.
   if (TAKEOVER_ON && state.phase === 'run') {
-    if (takeoverT < 0 && lateral > TAKEOVER.lateral && netStall === 0) {
+    // Also from standing (M7.1): a car that drifted against a parked car or the kerb was held by
+    // its own safety layer until the stall rescue put it back.
+    if (takeoverT < 0 && lateral > TAKEOVER.lateral) {
       takeoverT = 0;
       state.driveLive.takeovers++;
       events.add('safety', simClock, ['ego'], vehicle.x, vehicle.z, { driver: 'net', cause: 'takeover', distance: Math.round(lateral * 100) / 100, speed: Math.round(vehicle.speed * 100) / 100, brake: false });
@@ -490,8 +511,12 @@ function netControls() {
   // image and the newest tracks, along the arc of the wheels' present angle (the network's answers
   // jitter by a few degrees, which over 20 m would swing the band into the kerbside posts). It caps
   // the target the PID follows, then overrides throttle and brake when the car is still above the cap.
+  // Lights as under the guardian (M7.1, #124): only this lane's head at a signalled junction on the
+  // sat-nav's map; a red read on a sign or a tree no longer stops the car and holds it there.
+  if (NET_MAPPED) mapAhead();
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
-    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock, mayStep: false });
+    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock,
+    signalHeads: NET_MAPPED ? guardHeads : null, mapped: NET_MAPPED, mayStep: false });
   netPid.update(safety.limit(want), vehicle.speed, STEP, netCtl);
   const acted = safety.apply(netCtl, vehicle.speed, VEHICLE.brakeDecel);
   noteSafety(acted, out);
@@ -521,6 +546,19 @@ function setOverride(on) {
   showToast(on ? 'Szabad vezetés: minden korlát kikapcsolva · O: vissza' : 'A védőrendszer újra figyel');
 }
 state.setOverride = setOverride;
+function mapAhead() {
+  if (simClock - guardLimitAt >= 0.1) {
+    const here = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
+    const lane = here.lane >= 0 ? world.lanes.lanes[here.lane] : null;
+    guardLimit = lane ? lane.speed : Infinity;
+    guardSignal = Infinity; guardHeads = null;
+    if (lane && signalMap && signalMap[lane.id] && lane.stopS - here.s < GUARD_SIGNAL_RANGE) {
+      pointAt(lane, here.s, guardLanePoint);
+      if (Math.cos(vehicle.heading - guardLanePoint.heading) > 0.8) { guardSignal = lane.stopS - here.s; guardHeads = signalMap[lane.id]; }
+    }
+    guardLimitAt = simClock;
+  } else guardSignal -= vehicle.speed * STEP;
+}
 function guardManual(ctl) {
   if (!GUARDIAN_ON || override) return ctl;
   if (ctl.reverse || vehicle.speed < -0.05) return guardReverse(ctl);
@@ -537,17 +575,7 @@ function guardManual(ctl) {
   // stop line of a signalled junction ahead in the car's lane (map data, never the light's colour;
   // M6.2, decided with David on 2026-12-14). Between lookups the line comes closer by the distance
   // driven. A lane the car points across or against (it is drifting over the centre line) has none.
-  if (simClock - guardLimitAt >= 0.1) {
-    const here = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
-    const lane = here.lane >= 0 ? world.lanes.lanes[here.lane] : null;
-    guardLimit = lane ? lane.speed : Infinity;
-    guardSignal = Infinity; guardHeads = null;
-    if (lane && signalMap && signalMap[lane.id] && lane.stopS - here.s < GUARD_SIGNAL_RANGE) {
-      pointAt(lane, here.s, guardLanePoint);
-      if (Math.cos(vehicle.heading - guardLanePoint.heading) > 0.8) { guardSignal = lane.stopS - here.s; guardHeads = signalMap[lane.id]; }
-    }
-    guardLimitAt = simClock;
-  } else guardSignal -= vehicle.speed * STEP;
+  mapAhead();
   if (GUARD_LIMITER) state.safety.limited += safety.limitSpeed(guardedCtl, vehicle.speed, guardLimit) ? STEP : 0;
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
     tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock,
@@ -793,7 +821,7 @@ function driveInputs(out, gridData, tracks, pose) {
   } else {
     nextTurn(expert.route, expert.s, driveTurn);
     driveV.turn = driveTurn.turn; driveV.turnDistance = driveTurn.distance;
-    driveV.limit = limitAt(world.lanes, expert.route, expert.s);
+    driveV.limit = Math.min(speedCap, limitAt(world.lanes, expert.route, expert.s));   // VR's reduced speed (M7.4)
   }
   driveV.light = lightAhead(tracks, pose, driveLight);
   driveV.lead = leadAhead(tracks, pose, driveLead);
@@ -801,7 +829,7 @@ function driveInputs(out, gridData, tracks, pose) {
 }
 
 function loop(now) {
-  if (state.phase !== 'run') { requestAnimationFrame(loop); return; }   // paused while retraining
+  if (state.phase !== 'run') { again(); return; }   // paused while retraining
   // Never negative: the probes set `last` from performance.now(), and on a
   // slow software GPU the frame timestamps rAF passes in can lag that clock by a minute, which
   // once wound the simulation back that far (the CI run of PR 101 stood still for 128 frames).
@@ -826,13 +854,27 @@ function loop(now) {
   if (state.viewMode === 'chase') chase.update(vehicle, dt);
   else if (state.viewMode === 'cockpit') cockpit.update(vehicle);
   else freecam.update(dt);
-  renderer.render(scene, camera);
+  if (xrCockpit.presenting) {
+    state.xr.vignette = +xrCockpit.update(vehicle, dt).toFixed(3);
+    state.xr.accel = +xrCockpit.vignette.accel.toFixed(2); state.xr.yawRate = +xrCockpit.vignette.yawRate.toFixed(3);
+    if (state.sky.rain) rain.update(xrCockpit.camera, simClock);
+    renderer.render(scene, xrCockpit.camera);
+    state.xr.frames++;
+  } else {
+    if (state.sky.rain) rain.update(camera, simClock);
+    renderer.render(scene, camera);
+  }
   mainCalls = renderer.info.render.calls; mainTriangles = renderer.info.render.triangles;   // before the sensor passes
   if (rig) {
     // The rear camera only while reversing by hand (M6.7); its last image goes stale when it stops.
     const wantRear = rearWanted();
     if (wantRear !== rig.on.rear) { rig.enable('rear', wantRear); rearView.show(wantRear); if (!wantRear) rearReady = false; }
+    // The car's cameras render with the headset's XR off, or three.js would render them from
+    // the headset's view (as its Reflector does it).
+    const xrOn = renderer.xr.enabled;
+    renderer.xr.enabled = false;
     const arrived = rig.update(now / 1000, vehicle);       // after the main view, so it is never late
+    renderer.xr.enabled = xrOn;
     if (arrived === 'rear') { paintRear(); rearView.draw(); }
     if (arrived && arrived !== 'rear' && runner) runner.submit(arrived, rig.cams[arrived], rig.frames[arrived]);
     // The top-down grid (M4.6) is rebuilt from each new wide image, around the car as it is now.
@@ -907,8 +949,10 @@ function loop(now) {
     frames = 0; fpsT = now;
     $('st-fps').textContent = String(state.fps);
   }
-  requestAnimationFrame(loop);
+  again();
 }
+// The window's frames normally; the headset session's while it presents (three.js's animation loop).
+function again() { if (!xrCockpit.presenting) requestAnimationFrame(loop); }
 
 async function start() {
   resize();
@@ -934,6 +978,7 @@ async function start() {
   placePeople();
   placeReferee();
   placeSensors();
+  setSky(TIME0, RAIN0);
   if (DATASET_RUN) { await runDataset(); return; }
   if (DEMOS_RUN && rig) { if (TRAIN) await runTraining(); await runDemos(); return; }
   if (LEARN && rig) await runLearning();
@@ -954,6 +999,7 @@ async function start() {
   showWeights();
   $('retrain').disabled = !rig;
   $('retrain').onclick = () => retrain().then(showWeights);
+  setupXr();
   progress('Kész', '', 1);
   $('loading').hidden = true;
   last = performance.now();
@@ -1015,23 +1061,29 @@ function placeSignals() {
 
 // Other cars (M3.2): driven by the simulator. The ego car is one of them: its expert steers, and
 // in expert mode its speed comes from the same IDM, lights, junction slots and zebras (M3.6).
-let traffic = null, trafficMesh = null;
+let traffic = null, trafficMesh = null, bikeMesh = null;
 function placeTraffic() {
   // Parked cars (M3.3) share the traffic's instanced meshes; they are laid out with the city.
   if (CARS) {
-    traffic = new Traffic(world.lanes, lights, seed, { count: CARS, ego: { vehicle, expert }, log: events });
+    traffic = new Traffic(world.lanes, lights, seed, { count: CARS, bikes: BIKES, ego: { vehicle, expert }, log: events });
     traffic.setEgoDriven(state.driver === 'expert');
   }
-  const moving = traffic ? traffic.objects.length : 0;
+  const moving = traffic ? traffic.stats().cars : 0;
   trafficMesh = new TrafficMesh(makeSolidMaterial(), rngFor(seed, SALT.traffic), moving + world.parked.length);
   for (const m of trafficMesh.meshes) world.group.add(m);
   trafficMesh.update(traffic ? traffic.agents : [], world.parked);
-  $('st-cars').textContent = `${moving} + ${world.parked.length}`;
+  if (traffic && traffic.bikes.length) {
+    bikeMesh = new BikeMesh(makeSolidMaterial(), rngFor(seed, SALT.traffic + 100), traffic.bikes.length);
+    for (const m of bikeMesh.meshes) world.group.add(m);
+    bikeMesh.update(traffic.bikes);
+  }
+  $('st-cars').textContent = `${moving} + ${world.parked.length}` + (traffic && traffic.bikes.length ? ` + ${traffic.bikes.length} 🚲` : '');
   state.parkedCar = (i) => { const r = world.parked[i]; return { x: r.x, z: r.z, heading: r.heading }; };
   state.parkedCount = world.parked.length;
   if (!traffic) return;
   state.traffic = traffic.stats();
   state.trafficCar = (i) => { const r = traffic.objects[i]; return { x: r.x, z: r.z, heading: r.heading, speed: r.speed }; };
+  state.bike = (i) => { const a = traffic.bikes[i]; return a ? { x: a.record.x, z: a.record.z, heading: a.record.heading, speed: a.record.speed, crank: a.crank } : null; };
 }
 
 // #train (M4.4): collect the dataset with the car's cameras, train the perception network in a
@@ -1045,6 +1097,57 @@ let gridFrames = 0;
 let aiView = null;
 const hud = new Hud($('hud'), camera);
 state.hud = { boxes: 0 };
+// The headset (M7.4): read by the browser test with a mocked navigator.xr.
+state.xr = { supported: false, presenting: false, slow: true, frames: 0, vignette: 0, accel: 0, yawRate: 0, limit: null };
+state.enterXr = () => xrCockpit.enter();
+state.exitXr = () => xrCockpit.exit();
+
+// The VR buttons appear only when the browser offers an immersive session.
+async function setupXr() {
+  state.xr.supported = await XRCockpit.supported();
+  $('xr').hidden = $('xr-slow').hidden = !state.xr.supported;
+  if (!state.xr.supported) return;
+  $('xr').onclick = () => (xrCockpit.presenting ? xrCockpit.exit() : xrCockpit.enter()).catch((e) => showToast(`VR: ${e.message}`));
+  $('xr-slow').onclick = () => setXrSlow(!xrCockpit.slow);
+  setXrSlow(xrCockpit.slow);
+}
+
+// The reduced speed: the network's posted limit and the expert's route cap at 30 km/h while in
+// the headset with the option on. A person driving by hand keeps their own pace.
+function setXrSlow(on) {
+  xrCockpit.slow = state.xr.slow = on;
+  $('xr-slow').textContent = on ? 'VR: lassú tempó' : 'VR: rendes tempó';
+  $('xr-slow').setAttribute('aria-pressed', String(on));
+  applyXrSpeed();
+}
+function applyXrSpeed() {
+  speedCap = xrCockpit.presenting && xrCockpit.slow ? COMFORT.slowSpeed : Infinity;
+  state.xr.limit = Number.isFinite(speedCap) ? Math.round(speedCap * 3.6) : null;
+  const cap = Math.min(SPEED_LIMIT, speedCap);
+  if (expert && expert.limit !== cap) {
+    expert.limit = cap;
+    if (expert.route) expert.buildProfile();
+  }
+}
+
+function xrStarted() {
+  viewBeforeXr = state.viewMode;
+  setView('cockpit');                 // the car's body hidden: the headset sits inside it
+  state.xr.presenting = true;
+  $('xr').textContent = 'VR vége';
+  applyXrSpeed();
+  renderer.xr.setAnimationLoop(loop);   // the session's frames, after three.js has read the head pose
+}
+function xrEnded() {
+  renderer.xr.setAnimationLoop(null);
+  state.xr.presenting = false;
+  $('xr').textContent = 'VR';
+  applyXrSpeed();
+  resize();
+  setView(viewBeforeXr);
+  last = performance.now();
+  requestAnimationFrame(loop);
+}
 state.aiPanel = { open: false, updates: 0 };
 function setAiPanel(open) {
   if (!aiView) return;
@@ -1118,7 +1221,7 @@ function datasetContext() {
   return {
     rig, graph: world.lanes,
     truth: () => ({
-      cars: (traffic ? traffic.objects : []).concat(world.parked),
+      cars: (traffic ? traffic.objects.filter((r) => r.cls === 'car') : []).concat(world.parked),   // cyclists are no perception class (M7.3)
       people: people ? people.objects : [],
       heads: signals.heads, lights,
     }),
@@ -1835,7 +1938,10 @@ function inHidden(o) { for (; o; o = o.parent) if (rig.hide.includes(o)) return 
 function placeReferee() {
   referee = new CollisionMonitor(events);
   referee.track(vehicle, 'car', 'ego');
-  if (traffic) for (const a of traffic.agents) if (!a.ego) referee.track(a.vehicle, 'car', `car ${a.id}`);
+  if (traffic) for (const a of traffic.agents) {
+    if (a.bike) referee.track(a.record, 'person', `bike ${a.id}`, false, BIKE.radius);   // cyclists (M7.3): circles
+    else if (!a.ego) referee.track(a.vehicle, 'car', `car ${a.id}`);
+  }
   world.parked.forEach((r, i) => referee.track(r, 'car', `parked ${i}`, true));
   if (people) for (const p of people.people) referee.track(p.record, 'person', `person ${p.id}`);
   // Solid world for the ego car (#66): buildings, trees, lamps, sign and signal posts, the other
@@ -1893,6 +1999,36 @@ function carLamps() {
 }
 const turnNow = { turn: null, distance: Infinity, at: -1 };
 const vehicle = new Vehicle();
+
+// Time of day and rain (M7.2, #125): the light, sky and fog (sky.js), the street lamps, the cars'
+// head and tail lights, a spot light ahead of our car, and rain streaks in the main view only.
+const rain = new Rain();
+scene.add(rain.mesh);
+camera.layers.enable(RAIN_LAYER);
+xrCockpit.camera.layers.enable(RAIN_LAYER);           // the headset sees the rain too (three.js copies its layers to both eyes)
+const headBeam = new THREE.SpotLight(0xfff2d8, 40, 60, 0.55, 0.6, 1.2);
+headBeam.visible = false;
+state.sky = { time: 'day', rain: false };
+function setSky(time, wet) {
+  if (!world || !world.hemi) return;
+  const p = applySky(world, time, wet);
+  scene.background = world.background;
+  if (car) {
+    car.setHeadlights(p.lamps);
+    if (!headBeam.parent) {
+      // On the bonnet, aimed 25 m ahead and a little down, in the car's own frame.
+      headBeam.position.set(CAR.length - CAR.rearOverhang, 0.9, 0);
+      headBeam.target.position.set(25, 0, 0);
+      car.group.add(headBeam, headBeam.target);
+    }
+  }
+  headBeam.visible = p.lamps;
+  if (trafficMesh) trafficMesh.setLights(p.lamps);
+  rain.mesh.visible = wet;
+  state.sky.time = time; state.sky.rain = wet;
+  $('st-sky').textContent = TIME_NAMES[time] + (wet ? ' · eső' : '');
+}
+state.setSky = setSky;
 
 function setRoute(r) {
   route = r;

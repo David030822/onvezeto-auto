@@ -69,9 +69,10 @@ export class CollisionMonitor {
    * @param {'car'|'person'} kind
    * @param {string} name
    * @param {boolean} still  never moves (parked cars): pairs of still bodies are skipped
+   * @param {number} r  a person's circle radius; a cyclist (M7.3) is a 'person' with a wider one
    */
-  track(obj, kind, name, still = false) {
-    this.bodies.push({ obj, kind, name, still, i: this.bodies.length, corners: new Float64Array(8),
+  track(obj, kind, name, still = false, r = this.o.personRadius) {
+    this.bodies.push({ obj, kind, name, still, r, i: this.bodies.length, corners: new Float64Array(8),
       w: 0, prevH: obj.heading, cx: 0, cz: 0, sr: 0 });
   }
 
@@ -90,7 +91,7 @@ export class CollisionMonitor {
       b.w = dt > 0 ? dh / dt : 0;
       b.prevH = p.heading;
       // Swept circle: the middle of the path over the horizon, grown by half its length.
-      const off = b.kind === 'car' ? CENTRE : 0, R = b.kind === 'car' ? CAR_R : o.personRadius;
+      const off = b.kind === 'car' ? CENTRE : 0, R = b.kind === 'car' ? CAR_R : b.r;
       b.cx = p.x + c * (off + v * H / 2); b.cz = p.z + s * (off + v * H / 2);
       b.sr = R + v * H / 2;
       if (b.kind === 'car') carCorners(p.x, p.z, p.heading, b.corners);
@@ -128,7 +129,7 @@ export class CollisionMonitor {
   touching(A, B, CA, CB, pa, pb) {
     if (A.kind === 'car' && B.kind === 'car') return overlaps(CA, CB);
     const car = A.kind === 'car' ? CA : CB, q = A.kind === 'car' ? pb : pa;
-    return boxCircle(car, q.x, q.z, this.o.personRadius);
+    return boxCircle(car, q.x, q.z, A.kind === 'car' ? B.r : A.r);
   }
 
   pair(A, B, key, t) {
