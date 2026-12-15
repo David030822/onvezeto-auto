@@ -423,3 +423,73 @@ test('with the map of posts, a red read away from this lane\'s post does not sto
   layer.check({ pose, speed: 10, steer: 0, tracks: [{ cls: CLASS.red, px: 30.4, pz: 2.5 }], t: 2, signal: 30, signalHeads: posts, mapped: true });
   assert.equal(layer.out.cause, 'red');
 });
+
+// A person stepping off the kerb (M7, the walker scene of the M6.2 exit run). Perception sees
+// them from `seenFrom` s after they step off, at most every `every`-th check; a track younger than
+// SAFETY.pedSettle has no velocity yet (as Tracker.forSafety passes it), an older one the true one.
+function kerbWalker({ speed, seenFrom, every = 1, lateral = 3.25, walk = 1.4, seconds = 6, o = SAFETY }) {
+  const meet = lateral / walk;                          // s until they reach our centre line
+  const crossX = FRONT + speed * meet;                  // where the bumper would be then
+  const car = new Vehicle({ x: 0, z: 0, heading: 0, speed });
+  const ctl = { steer: 0, throttle: 0, brake: 0 }, layer = new SafetyLayer(CAR, o), grid = new ObstacleGrid();
+  const tr = { cls: CLASS.pedestrian, x: 0, z: 0, px: 0, pz: 0, vx: 0, vz: 0, first: -1, last: -1 }, tracks = [];
+  let minGap = Infinity, firstAct = null, checks = 0;
+  for (let t = 0; t < seconds; t += STEP) {
+    const wz = lateral - Math.min(walk * t, lateral + 5);
+    if (Math.round(t / STEP) % 6 === 0) {
+      tracks.length = 0;
+      grid.clear(); grid.setPose(car);
+      if (Math.abs(wz) < 8) box(grid, crossX, wz, 0.5, 0.5);   // the depth image sees them throughout
+      if (t >= seenFrom && checks++ % every === 0) {
+        if (tr.first < 0) tr.first = t;
+        tr.last = t; tr.x = tr.px = crossX; tr.z = tr.pz = wz;
+        const settled = t - tr.first >= o.pedSettle;
+        tr.vz = settled ? -walk : 0;
+      }
+      if (tr.first >= 0 && t - tr.last < 0.5) tracks.push(tr);
+      layer.check({ pose: car, speed: car.speed, steer: 0, obstacles: grid, tracks });
+    }
+    ctl.throttle = 1; ctl.brake = 0;                    // the bad driver, held at the posted limit (the limiter)
+    layer.limitSpeed(ctl, car.speed, speed);
+    if (layer.guard(ctl, car.speed, VEHICLE.brakeDecel) && firstAct === null) firstAct = t;
+    car.step(ctl);
+    if (Math.abs(wz) < CAR.width / 2 + 0.3) minGap = Math.min(minGap, crossX - 0.3 - (car.x + FRONT));
+  }
+  return { minGap, firstAct, car };
+}
+
+test('guardian: a person seen stepping off the kerb 20 m ahead of a car at 50 km/h is not reached', () => {
+  // Seen from 0.8 s after they step off (the bumper 21 m from their crossing, they 2.1 m from our
+  // centre line): before M7 the guardian waited until they were in the band, at about 16 m.
+  const r = kerbWalker({ speed: 50 / 3.6, seenFrom: 0.8 });
+  console.log(`  guardian acted ${r.firstAct.toFixed(1)} s after they stepped off; the bumper stayed ${r.minGap.toFixed(2)} m short`);
+  assert.ok(r.minGap > 0.3, `${r.minGap.toFixed(2)} m`);
+  // The same person seen only every other frame (as perception does at 20 m) is still not reached.
+  const sparse = kerbWalker({ speed: 50 / 3.6, seenFrom: 0.8, every: 2 });
+  assert.ok(sparse.minGap > 0.3, `seen every other frame: ${sparse.minGap.toFixed(2)} m`);
+  // Before M7 (a new track taken as standing where seen): the guardian acts only once they are in the band.
+  const before = kerbWalker({ speed: 50 / 3.6, seenFrom: 0.8, o: { ...SAFETY, pedWalk: 0 } });
+  console.log(`  without the reach: acted ${before.firstAct.toFixed(1)} s after they stepped off, bumper ${before.minGap.toFixed(2)} m short`);
+  assert.ok(before.minGap < r.minGap, 'the reach is what keeps the car short');
+});
+
+test('guardian: a new sighting on the far pavement, or a person standing at the kerb for a while, does not slow the car', () => {
+  for (const [name, tr] of [
+    // Newly seen across the oncoming lane: 5.5 m to the left, farther than pedReach can take them.
+    ['far pavement', { cls: CLASS.pedestrian, x: 30, z: -5.5, px: 30, pz: -5.5, vx: 0, vz: 0, first: 0, last: 0 }],
+    // Standing at the kerb on our side, tracked for a second (settled, no velocity).
+    ['standing at the kerb', { cls: CLASS.pedestrian, x: 30, z: 3.25, px: 30, pz: 3.25, vx: 0, vz: 0, first: -1, last: 0 }],
+  ]) {
+    const layer = new SafetyLayer(CAR);
+    const out = layer.check({ pose: { x: 0, z: 0, heading: 0 }, speed: 50 / 3.6, steer: 0, tracks: [tr] });
+    assert.equal(out.cap, Infinity, `${name}: cap ${out.cap}`);
+  }
+  // A person newly seen at the kerb on our side 30 m ahead is a reason to slow down, not to stop hard.
+  const layer = new SafetyLayer(CAR);
+  const tr = { cls: CLASS.pedestrian, x: 30, z: 3.25, px: 30, pz: 3.25, vx: 0, vz: 0, first: 0, last: 0 };
+  const out = layer.check({ pose: { x: 0, z: 0, heading: 0 }, speed: 50 / 3.6, steer: 0, tracks: [tr] });
+  console.log(`  new at the kerb 30 m ahead: cap ${(out.cap * 3.6).toFixed(0)} km/h, full brake ${out.brake}`);
+  assert.equal(out.cause, 'pedestrian');
+  assert.ok(out.cap < 50 / 3.6 && out.cap > 25 / 3.6, `cap ${out.cap}`);
+  assert.equal(out.brake, false);
+});

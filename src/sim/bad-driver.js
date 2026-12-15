@@ -21,7 +21,9 @@ export const BAD = Object.freeze({
   stopped: { gap: [25, 45], speed: [30, 50] },          // m rear axle to rear axle; km/h at the start
   // The walker meets the car's path `offset` s before (negative) or after the car would reach the
   // crossing point, measured when they step off: 0 is a hit in the middle of the bumper.
-  walker: { ahead: [40, 60], speed: [20, 40], offset: [-0.4, 0.4], kerb: 1.5, far: 5 },
+  // `clearOfParked` m from the walker's start to any parked car's centre: the first exit run
+  // put one walker inside a parked car (1.3 m from its centre), unseen until in the lane.
+  walker: { ahead: [40, 60], speed: [20, 40], offset: [-0.4, 0.4], kerb: 1.5, far: 5, clearOfParked: 3 },
   red: { line: [30, 50], speed: [30, 50], redFor: 10 },
 });
 
@@ -64,10 +66,10 @@ export function pickStopped(graph, traffic, rand, o = BAD) {
 /**
  * A straight lane with room ahead, where a person will cross. The crossing point is `ahead` m
  * beyond our front bumper; the person walks from `kerb` m outside the lane's right edge to `far`
- * m beyond its left edge.
+ * m beyond its left edge, starting clear of the parked cars `parked` ([{x, z}]).
  * @returns {{lane, ego, speed, cross: {x, z}, from: {x, z}, to: {x, z}, offset: number, egoS: number, crossS: number}|null}
  */
-export function pickWalker(graph, traffic, rand, o = BAD) {
+export function pickWalker(graph, traffic, rand, o = BAD, parked = []) {
   const w = o.walker, ahead = between(rand, w.ahead), speed = between(rand, w.speed) / 3.6, offset = between(rand, w.offset);
   const roads = graph.lanes.filter((l) => l.kind === 'road' && l.speed <= 50 / 3.6 + 0.01);
   const p = { x: 0, z: 0, heading: 0 }, c = { x: 0, z: 0, heading: 0 };
@@ -79,10 +81,12 @@ export function pickWalker(graph, traffic, rand, o = BAD) {
     pointAt(lane, crossS, c);
     // Right of the heading is (-sin, cos): +z for a car heading +x (east), as in the city's frame.
     const rx = -Math.sin(c.heading), rz = Math.cos(c.heading), half = lane.width / 2;
+    const sx = c.x + rx * (half + w.kerb), sz = c.z + rz * (half + w.kerb);
+    if (parked.some((r) => Math.hypot(r.x - sx, r.z - sz) < w.clearOfParked)) continue;
     return {
       lane: lane.id, ego: { ...p }, speed, offset, egoS, crossS,
       cross: { x: c.x, z: c.z },
-      from: { x: c.x + rx * (half + w.kerb), z: c.z + rz * (half + w.kerb) },
+      from: { x: sx, z: sz },
       to: { x: c.x - rx * (half + w.far), z: c.z - rz * (half + w.far) },
     };
   }

@@ -52,6 +52,22 @@ export const SAFETY = Object.freeze({
   across: { [CLASS.car]: 1.1, [CLASS.pedestrian]: 0.5 },
   moving: 1,             // m/s: tracks faster than this are taken from the tracker, not the depth image
   trackFrom: 30,         // m along the path: nearer, a standing track counts only where the depth image agrees
+  // A person who may step into the path (M7, the walker scene of the M6.2 exit run: 20 of 50 hit).
+  // Perception first sees a person at the kerb 20–30 m ahead, but the first second of a track has
+  // no usable velocity (a few scattered hits; mis-associated ones gave 15 m/s), so until a track
+  // has `pedSettle` s of history its person is taken as standing where seen but able to walk
+  // `pedWalk` m/s in any direction: the footprint grows by pedWalk·t, at most `pedReach` m, by the
+  // time t the bumper gets there. 2.5 m reaches from the kerb into our lane but not across the
+  // oncoming lane to the far pavement. A settled track is moved by its velocity (at most
+  // `pedMaxSpeed`) and grows by `pedDrift`·t, at most `pedDriftMax` m, for a person who changes pace.
+  // Without this the guardian acted only once the person was in the band, 10–15 m out, and
+  // stopping from 50 km/h takes 14 m plus the frame it is seen in.
+  pedSettle: 0.5,
+  pedWalk: 1.5,
+  pedReach: 2.5,
+  pedMaxSpeed: 3,
+  pedDrift: 0.3,
+  pedDriftMax: 0.5,
   // The guardian under a person (M6.1): the throttle is cut this close below the cap (m/s), and
   // below holdBelow (m/s, cap and speed) the brake is held at `hold` so the car stays put.
   throttleCut: 0.5,
@@ -203,17 +219,29 @@ export class SafetyLayer {
 
       // Tracked cars and people where they will be by then.
       for (const tr of moving) {
-        const px = tr.px + (tr.vx || 0) * t, pz = tr.pz + (tr.vz || 0) * t, ra = o.along[tr.cls];
+        let vx = tr.vx || 0, vz = tr.vz || 0, grow = 0;
+        const ped = tr.cls === CLASS.pedestrian, settled = !ped || this._settled(tr);
+        if (ped) {
+          if (!settled) { vx = 0; vz = 0; grow = Math.min(o.pedReach, o.pedWalk * t); } else {
+            const sp = Math.hypot(vx, vz);
+            if (sp > o.pedMaxSpeed) { vx *= o.pedMaxSpeed / sp; vz *= o.pedMaxSpeed / sp; }
+            grow = Math.min(o.pedDriftMax, o.pedDrift * t);
+          }
+        }
+        // (An unsettled person from where they were last seen: px is moved on by the velocity that is not trusted.)
+        const bx = settled || tr.x === undefined ? tr.px : tr.x, bz = settled || tr.z === undefined ? tr.pz : tr.z;
+        const px = bx + vx * t, pz = bz + vz * t, ra = o.along[tr.cls] + grow;
         const dx = px - fx, dz = pz - fz;
         const along = dx * c + dz * sn, across = -dx * sn + dz * c;
-        if (along > -ra && along < ra && Math.abs(across) < half + o.across[tr.cls]) {
+        if (along > -ra && along < ra && Math.abs(across) < half + o.across[tr.cls] + grow) {
           // A standing track within the depth image's reach counts only where the depth image
           // also shows something in the band, from here to the far end of its footprint: the
           // tracker puts a car's centre on its near side (detect.js takes the nearest depth in
           // the window), so a car parked in a bay was tracked 1.7 m from the lane's centre and
           // held the car behind nothing (M5 exit run). Moving tracks are trusted: their points in
           // the depth image are where they were, not where they will be.
-          if (obstacles && s < o.trackFrom && Math.hypot(tr.vx || 0, tr.vz || 0) < o.moving
+          // A person not yet settled is the exception: where they may be is the point, not where they are.
+          if (obstacles && settled && s < o.trackFrom && Math.hypot(vx, vz) < o.moving
             && !this._bandBlocked(pose, s, s + along + ra + o.step, obstacles)) continue;
           // The bumper met the footprint's near edge between this sample and the last one; take
           // the distance to that edge rather than the 0.25 m sample, so the needed deceleration
@@ -369,6 +397,9 @@ export class SafetyLayer {
     }
     return false;
   }
+
+  /** Whether a track has been followed long enough for its velocity (pedSettle s); tracks from tests without times are. */
+  _settled(tr) { return tr.first === undefined || tr.last - tr.first >= this.o.pedSettle; }
 
   _onMovingTrack(x, z) {
     for (const tr of this._moving) {
