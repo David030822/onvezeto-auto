@@ -129,3 +129,17 @@ test('score(): one-to-one, nearest first, per class', () => {
   const l = score([{ cls: 3, x: 0, z: 0 }], [{ cls: 5, x: 0, z: 0 }], { same: (a, b) => a >= 3 && b >= 3 });
   assert.equal(l[3].tp, 1);
 });
+
+test('forSafety: confirmed tracks, plus the unconfirmed ones of one class, where they were seen', () => {
+  const trk = new Tracker();
+  // A car seen three times (confirmed), a person seen once, a car seen once.
+  for (let k = 0; k < 3; k++) trk.update([{ cls: 1, wx: 10 + k, wz: 0 }], k * 0.1);
+  trk.update([{ cls: 2, wx: 20, wz: 3 }, { cls: 1, wx: 40, wz: -3 }], 0.3);
+  const out = trk.forSafety(0.35, 2, 1, []);
+  assert.equal(out.length, 2);
+  assert.equal(out[0].cls, 1);
+  assert.ok(out[0].hits >= 3);
+  assert.deepEqual([out[1].cls, out[1].px, out[1].pz, out[1].hits], [2, 20, 3, 1]);
+  assert.equal(trk.forSafety(0.35, 2, 2, []).length, 1, 'minHits 2 leaves the single sighting out');
+  assert.equal(trk.confirmed(0.35, []).length, 1, 'confirmed() is unchanged');
+});

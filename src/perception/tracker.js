@@ -121,6 +121,22 @@ export class Tracker {
   }
 
   /**
+   * For the safety layer (M7): the confirmed tracks (as confirmed(t)) and, of class `cls`, the
+   * tracks seen at least `minHits` times that are not confirmed yet. A person at the kerb 20–30 m
+   * ahead is detected now and then, and three hits came only once they were in the lane: the
+   * safety layer takes such a track as able to walk anywhere near (SAFETY.pedWalk).
+   */
+  forSafety(t, cls, minHits, out = []) {
+    this.confirmed(t, out);
+    for (const tr of this.tracks) {
+      if (tr.hits >= this.o.confirmHits || tr.hits < minHits || tr.cls !== cls) continue;
+      tr.px = tr.x; tr.pz = tr.z;                    // where it was seen: its velocity is not known yet
+      out.push(tr);
+    }
+    return out;
+  }
+
+  /**
    * Tracks seen at least confirmHits times. With t, each one's px/pz is its position predicted
    * to that time; otherwise its last estimate.
    */

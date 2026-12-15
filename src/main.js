@@ -65,7 +65,7 @@ import { WeightCache, indexedDbStore, encodeWeights, decodeWeights, whyUnusable,
 import { drivingNet } from './driving/net.js';
 import bundledWeights from './weights/bundled.js';
 import { mulberry32 } from './noise.js';
-import { CLASSES } from './perception/classes.js';
+import { CLASSES, CLASS } from './perception/classes.js';
 
 const $ = (id) => document.getElementById(id);
 const hash = location.hash || '';
@@ -516,7 +516,7 @@ function netControls() {
   if (NET_MAPPED) mapAhead();
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
     tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock,
-    signalHeads: NET_MAPPED ? guardHeads : null, mapped: NET_MAPPED });
+    signalHeads: NET_MAPPED ? guardHeads : null, mapped: NET_MAPPED, mayStep: false });
   netPid.update(safety.limit(want), vehicle.speed, STEP, netCtl);
   const acted = safety.apply(netCtl, vehicle.speed, VEHICLE.brakeDecel);
   noteSafety(acted, out);
@@ -708,6 +708,10 @@ state.guardLog = () => guardLog.snapshot();
 const safety = new SafetyLayer(CAR), safetyGrid = new ObstacleGrid(), safetyLight = { cls: 0, distance: Infinity };
 const SAFETY_QUIET = 1;
 let safetyTracks = [], safetyReady = false, safetyQuiet = Infinity;
+// The guardian also gets the people perception has seen but not confirmed yet (M7.6): a person
+// stepping off the kerb is detected now and then from 20–30 m, and confirmed only once in the lane.
+// The network's own layer keeps confirmed tracks only (see SafetyLayer.check's mayStep).
+const SAFETY_PED_HITS = 1, safetyNow = [];
 state.safetyLayer = safety; state.safetyGrid = safetyGrid;
 state.safety = { on: SAFETY_ON, guardian: GUARDIAN_ON, limiter: GUARD_LIMITER, signals: GUARD_SIGNALS, limited: 0, signalGiveUps: 0, interventions: 0, manual: 0, steps: 0, brakeSteps: 0, causes: { obstacle: 0, car: 0, pedestrian: 0, red: 0, signal: 0, lane: 0 }, gridMs: 0 };
 let safetyActedAt = -Infinity;                             // sim time the layer last changed the controls (the HUD banner)
@@ -880,7 +884,7 @@ function loop(now) {
       if (runner) grid.paintTracks(tracker.confirmed(now / 1000, confirmedNow), vehicle);
       gridFrames++;
       if (state.driver === 'manual') {
-        paintSafety(runner ? confirmedNow : NO_TRACKS);
+        paintSafety(runner ? tracker.forSafety(now / 1000, CLASS.pedestrian, SAFETY_PED_HITS, safetyNow) : NO_TRACKS);
         // Shadow mode (M6.5): the network answers the same inputs; its answer is only compared.
         if (driving && driving.ready) driving.submit((buf) => driveInputs(buf, grid.data, runner ? confirmedNow : NO_TRACKS, vehicle));
       }
@@ -1520,7 +1524,7 @@ async function runBadDriver() {
       // traffic move on a little and look again.
       for (let tries = 0; !sc && tries < 30; tries++) {
         sc = scene === 'stopped' ? pickStopped(world.lanes, traffic, rand)
-          : scene === 'walker' ? pickWalker(world.lanes, traffic, rand)
+          : scene === 'walker' ? pickWalker(world.lanes, traffic, rand, BAD, world.parked)
           : pickRed(world.lanes, traffic, lights, simClock, rand);
         if (!sc) await badAdvance(1);
       }
@@ -1568,7 +1572,7 @@ async function badEpisode(scene, i, sc) {
       trk.update((hw || []).concat(hn || []), simClock);
       trk.confirmed(simClock, tracks);
     }
-    paintSafety(tracks, pose);
+    paintSafety(runner ? trk.forSafety(simClock, CLASS.pedestrian, SAFETY_PED_HITS, safetyNow) : tracks, pose);
     // The walker steps off the kerb when the car, at its speed now, would reach the crossing
     // point `offset` s after they reach the middle of our lane.
     if (scene === 'walker' && !walker) {
