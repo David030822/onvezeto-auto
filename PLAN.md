@@ -397,6 +397,30 @@ full braking, all for obstacles in the depth image (no perception in this run). 
 pixels 1.57 m too near (one step of the packed depth's top byte, far / 255), which the depth
 encoding now avoids by taking each digit with floor().
 
+*Exit run* (M5.7, `npm run drive-eval -- --parallel=2`, the M5.7 code with the bundled weights,
+version 3), on David's MacBook Pro on 2026-12-14/15: three seeds × 1,200 simulated s in traffic,
+with the safety layer on and off; 4 h 21 min for the six drives. Collisions are distinct
+incidents (contact events with the same agent under 1.5 s apart merged; the run's own counter,
+which counts contact frames, gave 1 on and 41 off).
+
+| Seed | Layer | Distance | Collisions | Red runs | Interventions (red / car / person / obstacle) | km per intervention | Rescues (stall) | Lateral error mean / p95 |
+|---|---|---|---|---|---|---|---|---|
+| 1 | on | 3.40 km | 0 | 6 | 134 (86 / 22 / 14 / 12) | 0.025 | 107 (82) | 0.16 / 0.71 m |
+| 1 | off | 6.98 km | 8 | 12 | | | 66 (6) | 0.23 / 0.90 m |
+| 2 | on | 2.16 km | 0 | 3 | 72 (50 / 14 / 4 / 4) | 0.030 | 189 (184) | 0.09 / 0.51 m |
+| 2 | off | 7.94 km | 6 | 18 | | | 37 (1) | 0.26 / 1.00 m |
+| 2026 | on | 0.80 km | 1 (a car) | 2 | 36 (24 / 8 / 2 / 2) | 0.022 | 186 (181) | 0.03 / 0.18 m |
+| 2026 | off | 6.74 km | 14 | 15 | | | 56 (8) | 0.25 / 1.02 m |
+| All | on | 6.37 km | 1 | 11 | 242 | 0.026 | 482 (447) | |
+| All | off | 21.66 km | 28 | 45 | | | 159 | |
+
+With the layer on, collisions fall from 28 to 1 and red runs from 45 to 11, but the target (0 and
+0) is **not met**, and the car mostly stands: 447 of its 482 rescues are stall rescues, and it
+covers a third of the distance. Two thirds of the interventions are for red heads. This is the
+"stops for no reason" David saw on the page; M7.1 (#124) addresses it (red heads only through the
+map, a 20 s red hold instead of 40 s, the safety driver also steering back from standing: on the
+default page stall rescues 15 → 1 in about 265 s). The exit run has not been repeated on that code.
+
 **M6 — Manual driving with the guardian.** Keyboard and gamepad control. The driving network runs
 in shadow mode next to the human; the safety layer brakes for obstacles and red lights and
 nudges the steering at lane departure. Intervention log on the HUD.
@@ -474,6 +498,22 @@ Default page, network driving, cloud container (software rendering, about 1–2 
 per second), about 85 simulated s: 6 backward jumps of 0.15–1.36 m and 7 rescues without it
 (`#notakeover`), 0 jumps and 1 rescue (stuck) with it, from 12 takeovers. Scored drives keep the
 rescues as their measure.
+
+*Exit run* (M6.2, `npm run bad-driver -- --parallel=2`, the M6.9 code, guardian on, seed 2026,
+bundled weights, perception running), on David's MacBook Pro on 2026-12-15, 52 min: 50 runs per
+scene with the throttle floored.
+
+| Scene | Collisions | Red runs | Stopped | Gap at the stop, min / median / max | Interventions |
+|---|---|---|---|---|---|
+| Red light with cross traffic | 0 | 0 | 50 / 50 | 1.01 / 3.32 / 7.63 m | 54 |
+| Stopped car | 0 | 0 | 50 / 50 | 1.77 / 3.58 / 4.29 m | 55 |
+| Crossing pedestrian | **20** | 0 | 12 / 50 | 9.81 / 13.87 / 119.71 m | 155 |
+
+The red light and the stopped car meet the exit (0 collisions); the crossing pedestrian does not.
+In all 20 hits the guardian had acted and was braking fully at contact (cause: pedestrian 13,
+obstacle 4, car 3), but too late: 0.08–0.85 m from the person at 12–47 km/h (median 21 km/h).
+The person is seen late or enters the band late; it needs a wider look across the path for
+people (their velocity towards it) before M6 can close.
 
 **M7 — Polish.** WebXR cockpit mode, day and night, more classes (cyclists, signs),
 documentation, a hosted demo.

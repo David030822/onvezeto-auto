@@ -51,7 +51,20 @@ already exists.
   cars 89.3% and pedestrians 93.5% tracked within 30 m (target 85%, met); light state 38% per
   tick, 62% from tracks (target 95%, **not met**; heads at 15–30 m are missed). Epic #5 is
   David's to close or to keep open for the lights.
-- **Next: M5** (epic #6), learned driving and the safety layer; or first the 15–30 m lights.
+- 2026-12-13/14: **M5 work items done** (#90–#96): expert demonstrations with pushes,
+  driving network (32 × 32 × 4 grid + 12 numbers), one DAgger round, safety layer, weight cache
+  and bundled weights (`npm run pretrain`). Exit run on David's Mac (`PLAN.md` §5, 3 seeds ×
+  20 min): with the layer on 1 collision and 11 red runs (off: 28 and 45), target 0 / 0 **not
+  met**; the car stands too much (447 stall rescues), which M7.1 addresses. Epic #6 open.
+- 2026-12-14: **M6 work items done** (#104–#110, #120, #122): manual driving with the guardian
+  (keys, gamepad, gears, reversing with a rear camera), signalled junctions from the map, HUD
+  log, lane-departure nudge, shadow mode, free driving (O), a destination on the map. Exit run on
+  David's Mac (`PLAN.md` §5, 50 runs per scene): red light and stopped car 0 collisions; crossing
+  pedestrian 20 collisions, **not met**. Epic #7 open.
+- 2026-12-15: **M7 work items in review** (#124–#128, PRs #130–#134): the car stuck at
+  remembered reds, day / dusk / night and rain, cyclists, a WebXR cockpit, the GitHub Pages demo.
+- **Next:** the pedestrian scene of M6 (the guardian brakes too late for a person crossing), and
+  the M5 exit run again on the M7.1 code.
 - Epics: M0 #1, M1 #2, M2 #3, M3 #4, M4 #5, M5 #6, M6 #7, M7 #8.
 
 ## Rules
