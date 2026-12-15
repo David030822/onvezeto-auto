@@ -68,6 +68,7 @@ export const SAFETY = Object.freeze({
   pedMaxSpeed: 3,
   pedDrift: 0.3,
   pedDriftMax: 0.5,
+  pedDecel: 5,
   // The guardian under a person (M6.1): the throttle is cut this close below the cap (m/s), and
   // below holdBelow (m/s, cap and speed) the brake is held at `hold` so the car stays put.
   throttleCut: 0.5,
@@ -188,8 +189,11 @@ export class SafetyLayer {
    *   signal is the sat-nav's distance (m, from the pose along the lane) to the stop line of a
    *   signalled junction ahead, Infinity when there is none; it needs t. signalHeads are the
    *   map's post positions at that junction, [x, z, ...] with this lane's first.
+   *   mayStep: people perception has only just seen may step into the path (pedSettle, pedWalk).
+   *   On for the guardian under a person; off for the network's own layer, where it slowed 5-minute
+   *   drives by a quarter to a half (M7.6), and which keeps the M5 rules.
    */
-  check({ pose, speed, steer, obstacles = null, tracks = [], light = null, t = null, signal = Infinity, signalHeads = null, mapped = false }) {
+  check({ pose, speed, steer, obstacles = null, tracks = [], light = null, t = null, signal = Infinity, signalHeads = null, mapped = false, mayStep = true }) {
     const o = this.o, out = this.out, v = Math.max(0, speed);
     // With the sat-nav's map of signal posts (the guardian, M6.2), a head acts only when it is
     // this lane's at the signalled junction ahead: where the map has no lights, a red read is a
@@ -209,7 +213,7 @@ export class SafetyLayer {
     for (const tr of tracks) if (o.along[tr.cls]) moving.push(tr);
 
     const pt = this._pt, half = this.half, ax0 = this._ax, ch = Math.cos(pose.heading), sh = Math.sin(pose.heading);
-    let first = Infinity, cause = null, when = Infinity;
+    let first = Infinity, cause = null, when = Infinity, maybe = false;
     for (let s = 0; s <= look && first === Infinity; s += o.step) {
       // The front bumper's centre after s m along the path of the rear axle, and its heading.
       this.axle(s, ax0);
@@ -220,7 +224,7 @@ export class SafetyLayer {
       // Tracked cars and people where they will be by then.
       for (const tr of moving) {
         let vx = tr.vx || 0, vz = tr.vz || 0, grow = 0;
-        const ped = tr.cls === CLASS.pedestrian, settled = !ped || this._settled(tr);
+        const ped = tr.cls === CLASS.pedestrian && mayStep, settled = !ped || this._settled(tr);
         if (ped) {
           if (!settled) { vx = 0; vz = 0; grow = Math.min(o.pedReach, o.pedWalk * t); } else {
             const sp = Math.hypot(vx, vz);
@@ -249,6 +253,7 @@ export class SafetyLayer {
           first = Math.max(s - o.step, s + along - ra, 0); when = first / Math.max(v, 0.5);
           out.x = px; out.z = pz;
           cause = tr.cls === CLASS.pedestrian ? 'pedestrian' : 'car';
+          maybe = !settled;
           break;
         }
       }
@@ -268,12 +273,16 @@ export class SafetyLayer {
     if (first !== Infinity) {
       out.distance = first; out.cause = cause;
       out.ttc = v > 0.1 ? Math.min(when, first / v) : Infinity;
-      out.cap = Math.sqrt(2 * o.decel * Math.max(0, first - o.stopGap));
+      // A person who only may step out (not settled) caps the speed so a firm stop still fits
+      // (pedDecel), not a comfortable one: with `decel` the car crawled past every new sighting on
+      // the pavement (5-minute drives on seeds 1 and 2026: 0.95 → 0.41 km and 1.09 → 0.76 km).
+      const plan = maybe ? o.pedDecel : o.decel;
+      out.cap = Math.sqrt(2 * plan * Math.max(0, first - o.stopGap));
       // Full braking when a comfortable stop no longer fits, or the conflict is close in time and
       // the car is not already slowing enough for it (a planned stop also has a short time to
       // collision near its end, at constant speed, which is not a reason to brake harder).
       out.need = this._needs(v, first - o.stopGap);
-      if (out.need > o.hardDecel || (out.ttc < o.hardTtc && this._needs(v, first) > o.decel)) out.brake = true;
+      if (out.need > o.hardDecel || (out.ttc < o.hardTtc && this._needs(v, first) > plan)) out.brake = true;
     }
 
     // A red head ahead (or amber with room to stop): stop at its line, beside which it stands.

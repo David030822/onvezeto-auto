@@ -484,12 +484,17 @@ test('guardian: a new sighting on the far pavement, or a person standing at the 
     const out = layer.check({ pose: { x: 0, z: 0, heading: 0 }, speed: 50 / 3.6, steer: 0, tracks: [tr] });
     assert.equal(out.cap, Infinity, `${name}: cap ${out.cap}`);
   }
-  // A person newly seen at the kerb on our side 30 m ahead is a reason to slow down, not to stop hard.
-  const layer = new SafetyLayer(CAR);
-  const tr = { cls: CLASS.pedestrian, x: 30, z: 3.25, px: 30, pz: 3.25, vx: 0, vz: 0, first: 0, last: 0 };
-  const out = layer.check({ pose: { x: 0, z: 0, heading: 0 }, speed: 50 / 3.6, steer: 0, tracks: [tr] });
-  console.log(`  new at the kerb 30 m ahead: cap ${(out.cap * 3.6).toFixed(0)} km/h, full brake ${out.brake}`);
-  assert.equal(out.cause, 'pedestrian');
-  assert.ok(out.cap < 50 / 3.6 && out.cap > 25 / 3.6, `cap ${out.cap}`);
-  assert.equal(out.brake, false);
+  // A person newly seen at the kerb on our side: 30 m ahead, a firm stop still fits at 50 km/h and
+  // nothing changes; 22 m ahead it no longer would if they stepped out, and the guardian acts.
+  const at = (x) => new SafetyLayer(CAR).check({ pose: { x: 0, z: 0, heading: 0 }, speed: 50 / 3.6, steer: 0,
+    tracks: [{ cls: CLASS.pedestrian, x, z: 3.25, px: x, pz: 3.25, vx: 0, vz: 0, first: 0, last: 0 }] });
+  const far = at(30), near = { ...at(22) };
+  console.log(`  new at the kerb, 50 km/h: 30 m ahead cap ${(far.cap * 3.6).toFixed(0)} km/h; 22 m ahead cap ${(near.cap * 3.6).toFixed(0)} km/h, full brake ${near.brake}`);
+  assert.ok(far.cap > 50 / 3.6 && !far.brake, `30 m: cap ${far.cap}`);
+  assert.equal(near.cause, 'pedestrian');
+  assert.ok(near.cap < 50 / 3.6, `22 m: cap ${near.cap}`);
+  // The network's own layer (mayStep off) takes the same sighting as standing where seen: no cap.
+  const net = new SafetyLayer(CAR).check({ pose: { x: 0, z: 0, heading: 0 }, speed: 50 / 3.6, steer: 0, mayStep: false,
+    tracks: [{ cls: CLASS.pedestrian, x: 22, z: 3.25, px: 22, pz: 3.25, vx: 0, vz: 0, first: 0, last: 0 }] });
+  assert.equal(net.cap, Infinity);
 });

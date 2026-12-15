@@ -491,7 +491,7 @@ function netControls() {
   // jitter by a few degrees, which over 20 m would swing the band into the kerbside posts). It caps
   // the target the PID follows, then overrides throttle and brake when the car is still above the cap.
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
-    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock });
+    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock, mayStep: false });
   netPid.update(safety.limit(want), vehicle.speed, STEP, netCtl);
   const acted = safety.apply(netCtl, vehicle.speed, VEHICLE.brakeDecel);
   noteSafety(acted, out);
@@ -680,8 +680,9 @@ state.guardLog = () => guardLog.snapshot();
 const safety = new SafetyLayer(CAR), safetyGrid = new ObstacleGrid(), safetyLight = { cls: 0, distance: Infinity };
 const SAFETY_QUIET = 1;
 let safetyTracks = [], safetyReady = false, safetyQuiet = Infinity;
-// The safety layer also gets the people perception has seen but not confirmed yet (M7): a person
+// The guardian also gets the people perception has seen but not confirmed yet (M7.6): a person
 // stepping off the kerb is detected now and then from 20–30 m, and confirmed only once in the lane.
+// The network's own layer keeps confirmed tracks only (see SafetyLayer.check's mayStep).
 const SAFETY_PED_HITS = 1, safetyNow = [];
 state.safetyLayer = safety; state.safetyGrid = safetyGrid;
 state.safety = { on: SAFETY_ON, guardian: GUARDIAN_ON, limiter: GUARD_LIMITER, signals: GUARD_SIGNALS, limited: 0, signalGiveUps: 0, interventions: 0, manual: 0, steps: 0, brakeSteps: 0, causes: { obstacle: 0, car: 0, pedestrian: 0, red: 0, signal: 0, lane: 0 }, gridMs: 0 };
@@ -846,7 +847,7 @@ function loop(now) {
         if (driving && driving.ready) driving.submit((buf) => driveInputs(buf, grid.data, runner ? confirmedNow : NO_TRACKS, vehicle));
       }
       if (state.driver === 'net' && driving) {
-        paintSafety(runner ? tracker.forSafety(now / 1000, CLASS.pedestrian, SAFETY_PED_HITS, safetyNow) : NO_TRACKS);
+        paintSafety(runner ? confirmedNow : NO_TRACKS);
         if (driving.submit((buf) => driveInputs(buf, grid.data, runner ? confirmedNow : NO_TRACKS, vehicle))) state.driveLive.actions++;
       }
     }
@@ -1335,7 +1336,7 @@ async function runDrive(seconds = QUICK ? 15 : 180, { rec = null, trips = SCORE_
     g.clear();
     g.paintFrame(rig.cams.wide, vehicle);
     g.paintTracks(tracks, vehicle);
-    paintSafety(runner ? trk.forSafety(simClock, CLASS.pedestrian, SAFETY_PED_HITS, safetyNow) : tracks, pose);
+    paintSafety(tracks, pose);
     const tc = performance.now();
     const a = await driving.actNow((buf) => driveInputs(buf, g.data, tracks, pose));
     ms += performance.now() - tc;
