@@ -478,6 +478,28 @@ rescues as their measure.
 **M7 — Polish.** WebXR cockpit mode, day and night, more classes (cyclists, signs),
 documentation, a hosted demo.
 
+M7.1 (#124), David's test of the merged build: the car sometimes stopped and stayed stopped. On
+the default page (network driving, cloud container), standstills over 3 s and their causes,
+before: two holds on a remembered red of 38.5 s and 19.4 s (`redHold` 40 s after a red read
+anywhere, a sign or a tree included), and 15 stops of about 3.8 s against an obstacle while
+drifted 0.6–2 m off the route, each ended by a stall rescue. Changes: the network's safety layer
+reads lights through the sat-nav's map as the guardian does (only this lane's head at a
+signalled junction; `#netunmapped` for the old reading); `redHold` 20 s (a red phase lasts at
+most 27 s and a car standing at the line sees its head through it); the safety driver also takes
+the wheel from standing. About 260 simulated s each: rescues 17 → 3 (stall rescues 15 → 1),
+red holds 2 → 0; the remaining stops were behind a real car (7.9 s) and against a lamp post.
+
+M7.3 (#126), cyclists: eight bicycles (`#bikes8`, the default on the page; none in the training
+and exit runs) ride the road lanes with the cars' expert at 4.7–5.5 m/s, a rider pedalling
+through a two-link leg whose knee comes from the pedal position by the law of cosines and whose
+joints are placed by forward kinematics (as the pedestrians' walk cycle). The simulator, the
+referee and the solid world treat a bicycle as a 0.75 m circle. `npm run sim -- bikes`, thirty
+simulated minutes on seeds 1–5 and 2026: no gridlock, the expert at 0 collisions and 0 red runs,
+the bicycles rode 53.1–58.0 km per seed with 0 collisions. Browser check, by hand at full
+throttle towards a bicycle stopped 30 m ahead: the guardian stopped the car 5.9 m (axle to
+axle) behind it through the obstacle grid, no collision. The detector has no cyclist class;
+the depth grid is what stops for one.
+
 M7.2 (#125), time of day and rain: day, dusk and night, each dry or in rain (`#dusk`, `#night`,
 `#rain`; N cycles the time of day, V the rain). Each sets the hemisphere light, the sun, the sky
 and the fog; street lamps (glowing heads and pools of light on the ground), the cars' head and

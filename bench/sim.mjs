@@ -7,11 +7,14 @@
 //   npm run sim -- empty        the M2 exit run: the expert alone in the empty city, 10 minutes,
 //                               lateral error under 0.6 m.
 //   npm run sim -- 60 7         60 s on seed 7 (also after `empty`).
+//   npm run sim -- bikes        the M3 run with 8 cyclists among the cars (M7.3).
 import { runExpert, formatRun, runCity, formatCityRun } from '../src/sim/harness.js';
 
 const args = process.argv.slice(2);
 const empty = args[0] === 'empty';
 if (empty) args.shift();
+// npm run sim -- bikes [seconds] [seed …]: the same with 8 cyclists (M7.3, #126).
+const bikes = args[0] === 'bikes' ? (args.shift(), 8) : 0;
 const [secArg, ...seedArgs] = args;
 const seconds = Number(secArg) || (empty ? 600 : 1800);
 const seeds = seedArgs.length ? seedArgs.map(Number) : [1, 2, 3, 4, 5, 2026];
@@ -29,7 +32,7 @@ if (empty) {
 
 let ok = true;
 for (const seed of seeds) {
-  const r = await runCity({ seed, seconds });
+  const r = await runCity({ seed, seconds, bikes });
   console.log(formatCityRun(r));
   if (r.gridlock || r.ego.collisions || r.ego.redRuns) ok = false;
 }

@@ -28,6 +28,8 @@ import { layoutSigns } from './world/signs.js';
 import { buildSignMeshes } from './world/signs-mesh.js';
 import { Traffic } from './sim/traffic.js';
 import { TrafficMesh } from './sim/traffic-mesh.js';
+import { BikeMesh } from './sim/bike-mesh.js';
+import { BIKE } from './sim/bike-dims.js';
 import { Pedestrians } from './sim/pedestrians.js';
 import { PedestrianMesh } from './sim/pedestrian-mesh.js';
 import { EventLog } from './sim/events.js';
@@ -84,6 +86,7 @@ const GUARD_LIMITER = !/nolimiter/.test(hash);          // the guardian's speed 
 const LANE_KEEP_ON = !/nolanekeep/.test(hash);          // the lane-departure nudge under a person (M6.4); #nolanekeep turns it off
 const GUARD_SIGNALS = !/nosignals/.test(hash);          // signalled junctions from the sat-nav (M6.2); #nosignals turns them off
 const TAKEOVER_ON = !/notakeover/.test(hash);            // the safety driver who steers the network back (M6.9); #notakeover: rescues only
+const NET_MAPPED = !/netunmapped/.test(hash);            // the network's safety layer reads lights through the map (M7.1); #netunmapped: any red
 // Time of day and rain (M7.2): #dusk, #night, #rain; N cycles the time of day, V turns rain on and off.
 const TIME0 = /night/.test(hash) ? 'night' : /dusk/.test(hash) ? 'dusk' : 'day';
 const RAIN0 = /rain/.test(hash);
@@ -115,7 +118,10 @@ const BAD_RUN = /(^#|[#-])bad(\d+|-|$)/.test(hash);
 const BAD_SCENES = BAD.scenes.filter((sc) => new RegExp(`[#-]${sc}($|-)`).test(hash));
 const BAD_COUNT = Number((hash.match(/bad(\d+)/) || [])[1]) || (QUICK ? 3 : 50);
 const BAD_FROM = Number((hash.match(/from(\d+)/) || [])[1]) || 0;   // first run index, so a scene's runs can be split over pages
-const EVAL = /eval/.test(hash);                     // start with the expert at the wheel even with stored weights
+const EVAL = /eval/.test(hash);
+// Cyclists (M7.3, #126): #bikes8 (8 by default on the page; none in the training and exit runs,
+// so their numbers stay comparable; #bikes0 for none).
+const BIKES = Number((hash.match(/bikes(\d+)/) || [])[1] ?? (TRAIN || SCORE || DATASET_RUN || DEMOS_RUN || DRIVE_RUN || DAGGER_RUN || BAD_RUN || EVAL ? 0 : 8));                     // start with the expert at the wheel even with stored weights
 let seed = Number((hash.match(/w(\d+)/) || [])[1]) || 2026;
 
 const CONFIG = {
@@ -321,6 +327,7 @@ function stepCar(dt) {
   }
   if (people) peopleMesh.update(people.people);
   if (trafficMesh) trafficMesh.update(traffic ? traffic.agents : [], world.parked);
+  if (bikeMesh) bikeMesh.update(traffic.bikes);
   car.setPose(vehicle.x, vehicle.z, vehicle.heading);
   car.setWheels(vehicle.steer, spin);
   carLamps();
@@ -392,12 +399,12 @@ state.placeCar = (x, z, heading) => {
 };
 // A car broken down in its lane, with the ego car placed `gap` m behind it in the same lane and
 // nothing in between (the guardian's tests, M6.1). Ground truth picks the scene; the car's
-// cameras see it like any other.
-state.stopCarAhead = (gap = 30) => {
+// cameras see it like any other. With bike = true it is a cyclist stopped in the lane (M7.3).
+state.stopCarAhead = (gap = 30, bike = false) => {
   if (!traffic) return null;
   const p = { x: 0, z: 0, heading: 0 };
   for (const a of traffic.agents) {
-    if (a.ego || a.broken || a.lane < 0) continue;
+    if (a.ego || !a.bike !== !bike || a.broken || a.lane < 0) continue;
     const lane = world.lanes.lanes[a.lane];
     if (lane.kind !== 'road' || a.laneS < gap + 3) continue;
     if (signalMap && signalMap[a.lane]) continue;            // not before a signalled line: the car must stop for the car (M6.2)
@@ -406,7 +413,7 @@ state.stopCarAhead = (gap = 30) => {
     a.vehicle.speed = 0;                                   // standing at once, where it was
     pointAt(lane, a.laneS - gap, p);
     state.placeCar(p.x, p.z, p.heading);
-    return { id: a.id, x: a.vehicle.x, z: a.vehicle.z, heading: a.vehicle.heading };
+    return { id: a.id, x: a.vehicle.x, z: a.vehicle.z, heading: a.vehicle.heading, bike };
   }
   return null;
 };        // the car waits while you look around
@@ -416,7 +423,7 @@ state.stopCarBehind = (gap = 12) => {
   if (!traffic) return null;
   const p = { x: 0, z: 0, heading: 0 };
   for (const a of traffic.agents) {
-    if (a.ego || a.broken || a.lane < 0) continue;
+    if (a.ego || a.bike || a.broken || a.lane < 0) continue;
     const lane = world.lanes.lanes[a.lane];
     if (lane.kind !== 'road' || a.laneS + gap + 10 > lane.length || a.laneS < 3) continue;
     if (traffic.agents.some((b) => b !== a && b.lane === a.lane && b.laneS > a.laneS - 8 && b.laneS < a.laneS + gap + 12)) continue;
@@ -464,7 +471,9 @@ function netControls() {
   // The car being put back on the route, a jump David saw as the car going forward and then back,
   // is left for a car stuck or still drifting away under the safety driver.
   if (TAKEOVER_ON && state.phase === 'run') {
-    if (takeoverT < 0 && lateral > TAKEOVER.lateral && netStall === 0) {
+    // Also from standing (M7.1): a car that drifted against a parked car or the kerb was held by
+    // its own safety layer until the stall rescue put it back.
+    if (takeoverT < 0 && lateral > TAKEOVER.lateral) {
       takeoverT = 0;
       state.driveLive.takeovers++;
       events.add('safety', simClock, ['ego'], vehicle.x, vehicle.z, { driver: 'net', cause: 'takeover', distance: Math.round(lateral * 100) / 100, speed: Math.round(vehicle.speed * 100) / 100, brake: false });
@@ -496,8 +505,12 @@ function netControls() {
   // image and the newest tracks, along the arc of the wheels' present angle (the network's answers
   // jitter by a few degrees, which over 20 m would swing the band into the kerbside posts). It caps
   // the target the PID follows, then overrides throttle and brake when the car is still above the cap.
+  // Lights as under the guardian (M7.1, #124): only this lane's head at a signalled junction on the
+  // sat-nav's map; a red read on a sign or a tree no longer stops the car and holds it there.
+  if (NET_MAPPED) mapAhead();
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
-    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock });
+    tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock,
+    signalHeads: NET_MAPPED ? guardHeads : null, mapped: NET_MAPPED });
   netPid.update(safety.limit(want), vehicle.speed, STEP, netCtl);
   const acted = safety.apply(netCtl, vehicle.speed, VEHICLE.brakeDecel);
   noteSafety(acted, out);
@@ -527,6 +540,19 @@ function setOverride(on) {
   showToast(on ? 'Szabad vezetés: minden korlát kikapcsolva · O: vissza' : 'A védőrendszer újra figyel');
 }
 state.setOverride = setOverride;
+function mapAhead() {
+  if (simClock - guardLimitAt >= 0.1) {
+    const here = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
+    const lane = here.lane >= 0 ? world.lanes.lanes[here.lane] : null;
+    guardLimit = lane ? lane.speed : Infinity;
+    guardSignal = Infinity; guardHeads = null;
+    if (lane && signalMap && signalMap[lane.id] && lane.stopS - here.s < GUARD_SIGNAL_RANGE) {
+      pointAt(lane, here.s, guardLanePoint);
+      if (Math.cos(vehicle.heading - guardLanePoint.heading) > 0.8) { guardSignal = lane.stopS - here.s; guardHeads = signalMap[lane.id]; }
+    }
+    guardLimitAt = simClock;
+  } else guardSignal -= vehicle.speed * STEP;
+}
 function guardManual(ctl) {
   if (!GUARDIAN_ON || override) return ctl;
   if (ctl.reverse || vehicle.speed < -0.05) return guardReverse(ctl);
@@ -543,17 +569,7 @@ function guardManual(ctl) {
   // stop line of a signalled junction ahead in the car's lane (map data, never the light's colour;
   // M6.2, decided with David on 2026-12-14). Between lookups the line comes closer by the distance
   // driven. A lane the car points across or against (it is drifting over the centre line) has none.
-  if (simClock - guardLimitAt >= 0.1) {
-    const here = nearestLane(world.lanes, vehicle.x, vehicle.z, 'road');
-    const lane = here.lane >= 0 ? world.lanes.lanes[here.lane] : null;
-    guardLimit = lane ? lane.speed : Infinity;
-    guardSignal = Infinity; guardHeads = null;
-    if (lane && signalMap && signalMap[lane.id] && lane.stopS - here.s < GUARD_SIGNAL_RANGE) {
-      pointAt(lane, here.s, guardLanePoint);
-      if (Math.cos(vehicle.heading - guardLanePoint.heading) > 0.8) { guardSignal = lane.stopS - here.s; guardHeads = signalMap[lane.id]; }
-    }
-    guardLimitAt = simClock;
-  } else guardSignal -= vehicle.speed * STEP;
+  mapAhead();
   if (GUARD_LIMITER) state.safety.limited += safety.limitSpeed(guardedCtl, vehicle.speed, guardLimit) ? STEP : 0;
   const out = safety.check({ pose: vehicle, speed: vehicle.speed, steer: vehicle.steer, obstacles: safetyGrid,
     tracks: safetyTracks, light: lightAhead(safetyTracks, vehicle, safetyLight), t: simClock,
@@ -1019,23 +1035,29 @@ function placeSignals() {
 
 // Other cars (M3.2): driven by the simulator. The ego car is one of them: its expert steers, and
 // in expert mode its speed comes from the same IDM, lights, junction slots and zebras (M3.6).
-let traffic = null, trafficMesh = null;
+let traffic = null, trafficMesh = null, bikeMesh = null;
 function placeTraffic() {
   // Parked cars (M3.3) share the traffic's instanced meshes; they are laid out with the city.
   if (CARS) {
-    traffic = new Traffic(world.lanes, lights, seed, { count: CARS, ego: { vehicle, expert }, log: events });
+    traffic = new Traffic(world.lanes, lights, seed, { count: CARS, bikes: BIKES, ego: { vehicle, expert }, log: events });
     traffic.setEgoDriven(state.driver === 'expert');
   }
-  const moving = traffic ? traffic.objects.length : 0;
+  const moving = traffic ? traffic.stats().cars : 0;
   trafficMesh = new TrafficMesh(makeSolidMaterial(), rngFor(seed, SALT.traffic), moving + world.parked.length);
   for (const m of trafficMesh.meshes) world.group.add(m);
   trafficMesh.update(traffic ? traffic.agents : [], world.parked);
-  $('st-cars').textContent = `${moving} + ${world.parked.length}`;
+  if (traffic && traffic.bikes.length) {
+    bikeMesh = new BikeMesh(makeSolidMaterial(), rngFor(seed, SALT.traffic + 100), traffic.bikes.length);
+    for (const m of bikeMesh.meshes) world.group.add(m);
+    bikeMesh.update(traffic.bikes);
+  }
+  $('st-cars').textContent = `${moving} + ${world.parked.length}` + (traffic && traffic.bikes.length ? ` + ${traffic.bikes.length} 🚲` : '');
   state.parkedCar = (i) => { const r = world.parked[i]; return { x: r.x, z: r.z, heading: r.heading }; };
   state.parkedCount = world.parked.length;
   if (!traffic) return;
   state.traffic = traffic.stats();
   state.trafficCar = (i) => { const r = traffic.objects[i]; return { x: r.x, z: r.z, heading: r.heading, speed: r.speed }; };
+  state.bike = (i) => { const a = traffic.bikes[i]; return a ? { x: a.record.x, z: a.record.z, heading: a.record.heading, speed: a.record.speed, crank: a.crank } : null; };
 }
 
 // #train (M4.4): collect the dataset with the car's cameras, train the perception network in a
@@ -1122,7 +1144,7 @@ function datasetContext() {
   return {
     rig, graph: world.lanes,
     truth: () => ({
-      cars: (traffic ? traffic.objects : []).concat(world.parked),
+      cars: (traffic ? traffic.objects.filter((r) => r.cls === 'car') : []).concat(world.parked),   // cyclists are no perception class (M7.3)
       people: people ? people.objects : [],
       heads: signals.heads, lights,
     }),
@@ -1839,7 +1861,10 @@ function inHidden(o) { for (; o; o = o.parent) if (rig.hide.includes(o)) return 
 function placeReferee() {
   referee = new CollisionMonitor(events);
   referee.track(vehicle, 'car', 'ego');
-  if (traffic) for (const a of traffic.agents) if (!a.ego) referee.track(a.vehicle, 'car', `car ${a.id}`);
+  if (traffic) for (const a of traffic.agents) {
+    if (a.bike) referee.track(a.record, 'person', `bike ${a.id}`, false, BIKE.radius);   // cyclists (M7.3): circles
+    else if (!a.ego) referee.track(a.vehicle, 'car', `car ${a.id}`);
+  }
   world.parked.forEach((r, i) => referee.track(r, 'car', `parked ${i}`, true));
   if (people) for (const p of people.people) referee.track(p.record, 'person', `person ${p.id}`);
   // Solid world for the ego car (#66): buildings, trees, lamps, sign and signal posts, the other

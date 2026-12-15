@@ -66,8 +66,11 @@ export const SAFETY = Object.freeze({
   // §4, M4 exit run), and the car must not drive off then. A red head ahead is kept for
   // `redMemory` s after it was last seen while the car moves, and `redHold` s while it stands,
   // until a green head is seen or the car is past the place. Only when check() is given the time.
+  // A red phase lasts at most 27 s (sim/lights.js); a car standing at the line sees its red head
+  // all through it, so the memory only has to bridge a missed green. 40 s held the network at
+  // greens it missed for up to 38 s (M7.1, #124); 20 s.
   redMemory: 3,
-  redHold: 40,
+  redHold: 20,
   // Signalled junctions from the sat-nav's map (M6.2, decided with David on 2026-12-14): the map
   // says where a junction has lights, never their colour, like the posted limit (CLAUDE.md rule 1).
   // Approaching such a stop line, the car may cross it only once perception has seen that
