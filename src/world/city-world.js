@@ -12,6 +12,7 @@ import { layoutBuildings, buildBuildingMesh, buildingSummary } from './buildings
 import { layoutGreenery, buildGreeneryMeshes, greenerySummary } from './greenery.js';
 import { layoutMarkings, buildMarkingMesh, markingSummary } from './markings.js';
 import { layoutParking, parkingSummary } from './parking.js';
+import { buildStreetLights } from './sky.js';
 
 const SKY = 0xbfdcf2;
 export const FOG_NEAR = 150, FOG_FAR = 800;
@@ -46,13 +47,17 @@ export function createCityWorld(seed, { showLanes = false } = {}) {
   // and shared by the main view and every sensor camera. The drone used 70–300 m on a 360 m
   // island; here it starts at 150 m, beyond anything the car must recognise (25–30 m, PLAN.md §4)
   // and beyond the sensors' 110 m range, and closes at 800 m so the far side of the city fades.
-  group.add(new THREE.HemisphereLight(0xdcefff, 0x6b5d45, 1.15));
+  const hemi = new THREE.HemisphereLight(0xdcefff, 0x6b5d45, 1.15);
+  group.add(hemi);
   const sun = new THREE.DirectionalLight(0xfff1d6, 2.1);
   sun.position.set(0.55, 1, 0.35);
   group.add(sun);
+  // Dusk and night (M7.2, sky.js): the street lamps' glow, hidden by day.
+  const streetLights = buildStreetLights(green.objects.filter((o) => o.cls === 'lamp'));
+  group.add(streetLights);
 
   return {
-    group, city, lanes, laneOverlay, crossings: markings.crossings, buildings: built.buildings, parks: built.parks, objects: green.objects, parked: parking.cars, bays: parking.bays, seed,
+    group, city, lanes, laneOverlay, hemi, sun, streetLights, crossings: markings.crossings, buildings: built.buildings, parks: built.parks, objects: green.objects, parked: parking.cars, bays: parking.bays, seed,
     summary: {
       ...citySummary(city), ...laneSummary(lanes), ...markingSummary(markings), ...buildingSummary(built), ...greenerySummary(green), ...parkingSummary(parking),
       triangles: roads.triangles + paint.triangles + houses.triangles + trees.triangles,
