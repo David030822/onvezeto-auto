@@ -443,6 +443,31 @@ async function overrideChecks(page) {
   else console.log(`override: O let the car drive to ${gap.toFixed(1)} m behind a broken-down car with no intervention; O again and the guardian acted`);
 }
 
+// A cyclist ahead (M7.3, #126): the same scene as the guardian's, with a bicycle stopped in the
+// lane 30 m ahead instead of a car. The throttle held, the guardian stops the car short of it
+// and nothing is hit. Run after the override check, with the car driven by hand.
+async function bikeChecks(page) {
+  const before = await page.evaluate(() => {
+    const a = window.__app;
+    return { pick: a.stopCarAhead(30, true), driver: a.driver,
+      collisions: a.events.counts.collision, manual: a.safety.manual, x: a.car.x, z: a.car.z };
+  });
+  if (before.driver !== 'manual' || !before.pick) { fail(`cyclist: driver ${before.driver}, scene ${JSON.stringify(before.pick)}`); return; }
+  await page.keyboard.down('ArrowUp');
+  const stopped = await page.waitForFunction(([x, z, n]) => {
+    const a = window.__app, c = a.car;
+    return Math.hypot(c.x - x, c.z - z) > 3 && Math.abs(c.speed) < 0.05 && a.safety.manual > n;
+  }, [before.x, before.z, before.manual], { timeout: 180000 }).then(() => true, () => false);
+  await page.waitForTimeout(2000);                                  // the key still held
+  const after = await page.evaluate(() => ({ car: { ...window.__app.car }, collisions: window.__app.events.counts.collision,
+    manual: window.__app.safety.manual, last: window.__app.events.list.filter((e) => e.type === 'safety').slice(-1)[0] }));
+  await page.keyboard.up('ArrowUp');
+  const gap = Math.hypot(before.pick.x - after.car.x, before.pick.z - after.car.z);
+  if (!stopped) fail(`cyclist: with the throttle held the car did not stop with an intervention (${JSON.stringify(after)})`);
+  else if (after.collisions !== before.collisions) fail(`cyclist: ${after.collisions - before.collisions} collision(s)`);
+  else console.log(`cyclist: full throttle at a bicycle stopped 30 m ahead, the car stood ${gap.toFixed(1)} m from it (${after.last && after.last.cause}), no collision`);
+}
+
 // A destination on the map (M6.9): a click on the minimap drops a pin on the nearest road lane;
 // the route there is planned and drawn, the expert drives it and the sat-nav line counts down.
 // A right click takes the pin away. Run while the expert drives in the traffic (before the
@@ -552,6 +577,7 @@ try {
     await laneChecks(page);
     await reverseChecks(page);
     await overrideChecks(page);
+    await bikeChecks(page);
     await page.close();
 
     // The plain page (M5.6, #95): no cache in a fresh browser, so it loads the weights compiled

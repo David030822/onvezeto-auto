@@ -9,6 +9,9 @@ import { buildLaneGraph, nearestLane, pointAt } from '../world/lanes.js';
 import { RoutePlanner } from './route.js';
 import { Vehicle, STEP } from './vehicle.js';
 import { ExpertDriver } from './expert.js';
+import { BIKE } from './bike-dims.js';
+
+const BIKE_R = BIKE.radius;
 
 /**
  * @param {{seed:number, seconds:number, onStep?:(car:Vehicle, expert:ExpertDriver, t:number)=>void,
@@ -72,7 +75,7 @@ export function formatRun(r) {
  * @param {{seed:number, seconds:number, cars?:number, people?:number, parked?:boolean,
  *          onStep?:(t:number, ctx:object)=>void, now?:()=>number}} opts
  */
-export async function runCity({ seed, seconds, cars = 30, people = 50, parked = true, solid = true, onStep = null, now = () => performance.now() }) {
+export async function runCity({ seed, seconds, cars = 30, bikes = 0, people = 50, parked = true, solid = true, onStep = null, now = () => performance.now() }) {
   // Loaded here, not at the top: these modules import three for their meshes, and the plain
   // expert harness above should stay usable without it.
   const [{ layoutMarkings }, { layoutBuildings }, { layoutGreenery }, { layoutParking }, { TrafficLights }, { Traffic },
@@ -93,14 +96,17 @@ export async function runCity({ seed, seconds, cars = 30, people = 50, parked = 
   expert.start(planner.next(near.lane, near.s));
 
   const log = new EventLog({ keep: 10000 });
-  const traffic = new Traffic(graph, lights, seed, { count: cars, ego: { vehicle: car, expert }, log });
+  const traffic = new Traffic(graph, lights, seed, { count: cars, bikes, ego: { vehicle: car, expert }, log });
   traffic.setEgoDriven(true);
   const walkers = people ? new Pedestrians(city, crossings, lights, seed, { count: people }) : null;
   if (walkers) traffic.setPeople(walkers);
   const carRecords = traffic.objects.concat([traffic.ego.record]);
   const referee = new CollisionMonitor(log);
   referee.track(car, 'car', 'ego');
-  for (const a of traffic.agents) if (!a.ego) referee.track(a.vehicle, 'car', `car ${a.id}`);
+  for (const a of traffic.agents) {
+    if (a.bike) referee.track(a.record, 'person', `bike ${a.id}`, false, BIKE_R);   // cyclists (M7.3): circles
+    else if (!a.ego) referee.track(a.vehicle, 'car', `car ${a.id}`);
+  }
   parkedCars.forEach((r, i) => referee.track(r, 'car', `parked ${i}`, true));
   if (walkers) for (const w of walkers.people) referee.track(w.record, 'person', `person ${w.id}`);
 
@@ -147,6 +153,8 @@ export async function runCity({ seed, seconds, cars = 30, people = 50, parked = 
       collisions: others.filter((e) => e.type === 'collision').length,
       redRuns: others.filter((e) => e.type === 'red').length,
     },
+    bikes: { count: traffic.bikes.length, collisions: log.list.filter((e) => e.type === 'collision' && e.agents.some((n) => n.startsWith('bike'))).length,
+      distance: traffic.bikes.reduce((d, a) => d + a.vehicle.distance, 0) },
     // Gridlock (#56): any car, the ego car included, standing for over 60 s other than at a red
     // light or in the queue behind one.
     longestFreeStop: Math.max(stats.maxStoppedFree, traffic.ego.maxStoppedFree),
@@ -162,6 +170,7 @@ export function formatCityRun(r) {
   const e = r.ego;
   return `seed ${String(r.seed).padStart(4)}: ${(r.seconds / 60).toFixed(0)} min, ${r.stats.cars} cars, ${r.walkers ? r.walkers.people.length : 0} people | ` +
     `ego ${(e.distance / 1000).toFixed(2)} km, ${e.trips} trips, collisions ${e.collisions}, red ${e.redRuns}, near misses ${e.nearMisses}, lateral max ${e.maxLateral.toFixed(3)} m | ` +
+    (r.bikes.count ? `${r.bikes.count} bikes, ${(r.bikes.distance / 1000).toFixed(1)} km, collisions with them ${r.bikes.collisions} | ` : '') +
     `others: collisions ${r.others.collisions}, red ${r.others.redRuns}, near misses ${r.counts.nearMiss - e.nearMisses} | ` +
     `traffic mean ${(r.meanTrafficSpeed * 3.6).toFixed(1)} km/h, longest stop ${r.stats.maxStopped.toFixed(0)} s, outside a red ${r.longestFreeStop.toFixed(0)} s${r.gridlock ? ' GRIDLOCK' : ''} | ` +
     `${Math.round(r.speedup)}× real time`;

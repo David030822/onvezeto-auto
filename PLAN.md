@@ -489,6 +489,17 @@ most 27 s and a car standing at the line sees its head through it); the safety d
 the wheel from standing. About 260 simulated s each: rescues 17 → 3 (stall rescues 15 → 1),
 red holds 2 → 0; the remaining stops were behind a real car (7.9 s) and against a lamp post.
 
+M7.3 (#126), cyclists: eight bicycles (`#bikes8`, the default on the page; none in the training
+and exit runs) ride the road lanes with the cars' expert at 4.7–5.5 m/s, a rider pedalling
+through a two-link leg whose knee comes from the pedal position by the law of cosines and whose
+joints are placed by forward kinematics (as the pedestrians' walk cycle). The simulator, the
+referee and the solid world treat a bicycle as a 0.75 m circle. `npm run sim -- bikes`, thirty
+simulated minutes on seeds 1–5 and 2026: no gridlock, the expert at 0 collisions and 0 red runs,
+the bicycles rode 53.1–58.0 km per seed with 0 collisions. Browser check, by hand at full
+throttle towards a bicycle stopped 30 m ahead: the guardian stopped the car 5.9 m (axle to
+axle) behind it through the obstacle grid, no collision. The detector has no cyclist class;
+the depth grid is what stops for one.
+
 ## 6. Risks
 
 | Risk | Plan |
